@@ -29,7 +29,7 @@ set -euo pipefail
 #   - 统一由 singbox-plus wrap 托管日志输出与不可变分片轮转（4 MiB × 保留 2 个历史分片），无需定时裁剪
 # ============================================================
 
-YSQ_VERSION="2026.12.25.1"
+YSQ_VERSION="2026.12.27"
 INSTALLER_NAME="install-singbox-ysq.sh"
 DEFAULT_SCRIPT_URL="https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox-ysq.sh"
 
@@ -4192,6 +4192,8 @@ render_config() {
     def relay_nodes: [$s.nodes[]? | select(.outbound_type == "landing")];
     def failover_nodes: [relay_nodes[] | select((.backup_landing_id // "") != "")];
     def cn_block_nodes: [$s.nodes[]? | select((.type | startswith("ss2022")) and (.block_cn == true))];
+    # 显式使用 Go HTTP 客户端直连。sing-box 1.14 在下载时会拒绝 detour 到无拨号参数的 direct 出站。
+    def rule_set_http_client: {engine:"go"};
     def landing_ids: [relay_nodes[] | .landing_id, (.backup_landing_id // empty) | select(. != "")] | unique;
     def policy_rule($field; $action):
       if (($s[$field] // []) | length) == 0 then []
@@ -4366,10 +4368,10 @@ render_config() {
           [ $s.routing_rule_sets[]? |
             if (.action != "direct" and .action != "block") then error("规则集动作无效") else
             {type:"remote",tag:.tag,format:.format,url:.url,
-             update_interval:(.update_interval // "1d"),http_client:{detour:"direct"}} end ]
+             update_interval:(.update_interval // "1d"),http_client:rule_set_http_client} end ]
           + (if (cn_block_nodes | length) > 0 then
              [{type:"remote",tag:"ysq-geoip-cn",format:"binary",url:$geoip_cn_url,
-               update_interval:"1d",http_client:{detour:"direct"}}]
+               update_interval:"1d",http_client:rule_set_http_client}]
              else [] end)
         ),
         "rules": (
