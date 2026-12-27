@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""YSQ 中控：Python 标准库单文件网页服务，供本机 Nginx 反向代理。
+"""Center Panel：Python 标准库单文件网页中控服务，供本机 Nginx 反向代理。
 
-首次初始化：python3 ysq-center.py --init-admin admin
-运行：python3 ysq-center.py
+首次初始化：python3 center-panel.py --init-admin admin
+运行：python3 center-panel.py
 默认 HTTP 127.0.0.1:8099，对外 https://panel.eulmo.com。
 数据库、凭据和会话位于 --data-dir 指定的目录；不要公开该目录。
 """
@@ -40,7 +40,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "2026.11.26"
+VERSION = "2026.12.28.1"
 DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/showcode1024/singbox-auto/main/center-panel.py"
 MAX_UPDATE_BYTES = 8 * 1024 * 1024
 UPDATE_MARKER = "# YSQ_CENTER_STDLIB_V1"
@@ -59,8 +59,8 @@ NAME_RE = re.compile(r"[A-Za-z0-9]{1,32}\Z")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,256}\Z")
 EPOCH_RE = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")
 PASS_RE = re.compile(r"[A-Za-z0-9_-]{6,128}\Z")
-COOKIE_NAME = "ysq_session"
-LOG = logging.getLogger("ysq-center")
+COOKIE_NAME = "center_session"
+LOG = logging.getLogger("center-panel")
 DEFAULT_NODE_NAME_TEMPLATE = "{{server}} · {{inbound}}"
 DEFAULT_CLASH_TEMPLATE = '''mixed-port: 7890
 allow-lan: false
@@ -1464,7 +1464,7 @@ class Store:
 
     @contextlib.contextmanager
     def backup(self):
-        handle, pathname = tempfile.mkstemp(prefix="ysq-backup-", suffix=".db", dir=self.directory)
+        handle, pathname = tempfile.mkstemp(prefix="center-backup-", suffix=".db", dir=self.directory)
         os.close(handle)
         try:
             with self.connect() as src:
@@ -1600,7 +1600,7 @@ class Updater:
             urllib.request.HTTPSHandler(context=ssl.create_default_context()),
             SafeHTTPSRedirect(self.dev),
         )
-        req = urllib.request.Request(self.url, headers={"User-Agent": "ysq-center/" + VERSION, "Cache-Control": "no-cache"})
+        req = urllib.request.Request(self.url, headers={"User-Agent": "center-panel/" + VERSION, "Cache-Control": "no-cache"})
         try:
             target = normalize_update_url(self.url, self.dev)
             _check_update_dns(target, self.dev)
@@ -1673,7 +1673,7 @@ class Updater:
                 os.fsync(stream.fileno())
             with contextlib.suppress(OSError):
                 os.chmod(temp_path, mode)
-            with tempfile.TemporaryDirectory(prefix="ysq-center-check-") as check_dir:
+            with tempfile.TemporaryDirectory(prefix="center-panel-check-") as check_dir:
                 check_path = Path(check_dir)
                 with contextlib.suppress(OSError):
                     os.chmod(check_path, 0o700)
@@ -1745,7 +1745,7 @@ class CenterServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         def _do_shutdown():
             time.sleep(0.6)
             self.shutdown()
-        threading.Thread(target=_do_shutdown, name="ysq-restart", daemon=True).start()
+        threading.Thread(target=_do_shutdown, name="center-restart", daemon=True).start()
 
     def get_request(self):
         request, address = super().get_request()
@@ -1782,7 +1782,7 @@ class CenterServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "YSQ-Center"
+    server_version = "CenterPanel"
     sys_version = ""
 
     def log_message(self, format, *args):
@@ -2005,7 +2005,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.respond(200, store.traffic(query.get("user_id", [None])[0], query.get("node_id", [None])[0], days, query.get("month", [None])[0]))
                 if path == "/api/admin/backup":
                     with store.backup() as backup_path:
-                        return self.respond_file(backup_path, "ysq-center-backup-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + ".db")
+                        return self.respond_file(backup_path, "center-panel-backup-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + ".db")
                 raise APIError(404, "接口不存在")
             data = self.body()
             if path == "/api/auth/login" and method == "POST":
@@ -5217,12 +5217,12 @@ def normalize_origin(value, dev=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="YSQ 单文件中控（Python 标准库 / SQLite / 内置网页）")
+    parser = argparse.ArgumentParser(description="Center Panel 单文件中控（Python 标准库 / SQLite / 内置网页）")
     parser.add_argument("--data-dir", default="/var/lib/ysq-center", help="数据库目录（默认 /var/lib/ysq-center）")
     parser.add_argument("--host", default="127.0.0.1", help="只允许回环地址，供同机 Nginx 代理")
     parser.add_argument("--port", type=int, default=8099)
     parser.add_argument("--origin", default="https://panel.eulmo.com", help="浏览器和 Agent 使用的公开 HTTPS 来源")
-    parser.add_argument("--update-url", default=os.environ.get("YSQ_CENTER_UPDATE_URL", DEFAULT_UPDATE_URL), help="面板在线更新脚本地址（须为 HTTPS）")
+    parser.add_argument("--update-url", default=os.environ.get("CENTER_UPDATE_URL") or os.environ.get("YSQ_CENTER_UPDATE_URL") or DEFAULT_UPDATE_URL, help="面板在线更新脚本地址（须为 HTTPS）")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--init-admin", metavar="USER", help="创建管理员后退出")
     group.add_argument("--reset-admin", metavar="USER", help="重置管理员密码并注销会话后退出")
@@ -5242,7 +5242,7 @@ def main(argv=None):
         update_url = normalize_update_url(args.update_url, args.dev)
         store = Store(args.data_dir)
         if args.init_admin or args.reset_admin:
-            password = os.environ.pop("YSQ_ADMIN_PASSWORD", None)
+            password = os.environ.pop("ADMIN_PASSWORD", None) or os.environ.pop("YSQ_ADMIN_PASSWORD", None)
             if password is None:
                 password = getpass.getpass("管理员密码（至少 12 个字符）: ")
                 if password != getpass.getpass("再次输入密码: "):
@@ -5270,7 +5270,7 @@ def main(argv=None):
             threading.Thread(target=server.shutdown, daemon=True).start()
         signal.signal(signal.SIGTERM, stop_server)
         signal.signal(signal.SIGINT, stop_server)
-        LOG.info("YSQ %s 已启动：HTTP %s:%s；公开地址 %s", VERSION, args.host, args.port, origin)
+        LOG.info("Center Panel %s 已启动：HTTP %s:%s；公开地址 %s", VERSION, args.host, args.port, origin)
         if args.dev:
             LOG.warning("本机开发模式已启用，仅用于本机验证")
         try:

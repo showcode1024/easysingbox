@@ -29,7 +29,7 @@ set -euo pipefail
 #   - 统一由 singbox-plus wrap 托管日志输出与不可变分片轮转（4 MiB × 保留 2 个历史分片），无需定时裁剪
 # ============================================================
 
-YSQ_VERSION="2026.12.28"
+VERSION="2026.12.28.1"
 INSTALLER_NAME="install-singbox-ysq.sh"
 DEFAULT_SCRIPT_URL="https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox-ysq.sh"
 
@@ -56,20 +56,22 @@ SNELL_MODE="default"
 V2RAY_API_PORT=41453
 # 主备落地切换只通过本机鉴权 API 控制，不对公网开放。
 FAILOVER_API_PORT=41452
-# YSQ_TEST_ROOT isolates helper tests; never repurpose HOME or system environment paths.
-YSQ_TEST_ROOT="${YSQ_TEST_ROOT:-}"
-if [ -n "$YSQ_TEST_ROOT" ]; then
-  case "$YSQ_TEST_ROOT" in
+# TEST_ROOT isolates helper tests; never repurpose HOME or system environment paths.
+TEST_ROOT="${TEST_ROOT:-${YSQ_TEST_ROOT:-}}"
+if [ -n "$TEST_ROOT" ]; then
+  case "$TEST_ROOT" in
     /*) ;;
-    *) printf '%s\n' 'YSQ_TEST_ROOT must be an absolute path.' >&2; exit 2 ;;
+    *) printf '%s\n' 'TEST_ROOT must be an absolute path.' >&2; exit 2 ;;
   esac
-  YSQ_TEST_ROOT="${YSQ_TEST_ROOT%/}"
-  case "$YSQ_TEST_ROOT" in
-    ""|*'/..'*|*[[:space:]]*) printf '%s\n' 'Unsafe YSQ_TEST_ROOT.' >&2; exit 2 ;;
+  TEST_ROOT="${TEST_ROOT%/}"
+  case "$TEST_ROOT" in
+    ""|*'/..'*|*[[:space:]]*) printf '%s\n' 'Unsafe TEST_ROOT.' >&2; exit 2 ;;
   esac
-  export YSQ_TEST_ROOT
+  export TEST_ROOT
+  # Keep YSQ_TEST_ROOT exported for compiled singbox-plus test compatibility.
+  export YSQ_TEST_ROOT="$TEST_ROOT"
 fi
-SINGBOX_PLUS_BIN="${YSQ_TEST_ROOT}/usr/local/libexec/singbox-plus"
+SINGBOX_PLUS_BIN="${TEST_ROOT}/usr/local/libexec/singbox-plus"
 
 # -------------------------
 # 预设默认参数（命令行加 -y，或交互时选择“使用默认参数”时使用）
@@ -86,36 +88,36 @@ DEFAULT_SNI="www.python.org"
 REALITY_SNI="$DEFAULT_SNI"
 TUIC_SNI="$DEFAULT_SNI"
 
-CONFIG_DIR="${YSQ_TEST_ROOT}/etc/sing-box"
-CONFIG_FILE="${YSQ_TEST_ROOT}/etc/sing-box/config.json"
-STATE_FILE="${YSQ_TEST_ROOT}/etc/sing-box/ysq-state.db"
-CERT_DIR="${YSQ_TEST_ROOT}/etc/sing-box/cert"
-CERT_FILE="${YSQ_TEST_ROOT}/etc/sing-box/cert/tuic.crt"
-KEY_FILE="${YSQ_TEST_ROOT}/etc/sing-box/cert/tuic.key"
-CERT_SNI_FILE="${YSQ_TEST_ROOT}/etc/sing-box/cert/tuic.sni"
-LOG_FILE="${YSQ_TEST_ROOT}/var/log/sing-box/sing-box.log"
-INFO_FILE="${YSQ_TEST_ROOT}/root/singbox-node-info.txt"
-YAML_FILE="${YSQ_TEST_ROOT}/root/singbox-nodes.yaml"
-PANEL_FILE="${YSQ_TEST_ROOT}/usr/local/bin/ysq"
-INSTALLER_FILE="${YSQ_TEST_ROOT}/root/install-singbox-ysq.sh"
+CONFIG_DIR="${TEST_ROOT}/etc/sing-box"
+CONFIG_FILE="${TEST_ROOT}/etc/sing-box/config.json"
+STATE_FILE="${TEST_ROOT}/etc/sing-box/ysq-state.db"
+CERT_DIR="${TEST_ROOT}/etc/sing-box/cert"
+CERT_FILE="${TEST_ROOT}/etc/sing-box/cert/tuic.crt"
+KEY_FILE="${TEST_ROOT}/etc/sing-box/cert/tuic.key"
+CERT_SNI_FILE="${TEST_ROOT}/etc/sing-box/cert/tuic.sni"
+LOG_FILE="${TEST_ROOT}/var/log/sing-box/sing-box.log"
+INFO_FILE="${TEST_ROOT}/root/singbox-node-info.txt"
+YAML_FILE="${TEST_ROOT}/root/singbox-nodes.yaml"
+PANEL_FILE="${TEST_ROOT}/usr/local/bin/ysq"
+INSTALLER_FILE="${TEST_ROOT}/root/install-singbox-ysq.sh"
 
 # Agent paths are separate from sing-box-owned directories and survive data-preserving uninstall.
-AGENT_CONFIG_FILE="${YSQ_TEST_ROOT}/etc/ysq-agent/config.json"
-AGENT_DATA_DIR="${YSQ_TEST_ROOT}/var/lib/ysq-agent"
-AGENT_SYSTEMD_FILE="${YSQ_TEST_ROOT}/etc/systemd/system/ysq-agent.service"
-AGENT_OPENRC_FILE="${YSQ_TEST_ROOT}/etc/init.d/ysq-agent"
-AGENT_PID_FILE="${YSQ_TEST_ROOT}/run/ysq-agent.pid"
-CONFIG_LOCK_FILE="${YSQ_TEST_ROOT}/run/ysq-config.lock"
-CORE_DATA_DIR="${YSQ_TEST_ROOT}/var/lib/sing-box"
-CORE_LOG_DIR="${YSQ_TEST_ROOT}/var/log/sing-box"
-CORE_PID_FILE="${YSQ_TEST_ROOT}/run/sing-box.pid"
-CORE_BIN_FILE="${YSQ_TEST_ROOT}/usr/local/bin/sing-box"
-CORE_SYSTEMD_FILE="${YSQ_TEST_ROOT}/etc/systemd/system/sing-box.service"
-CORE_OPENRC_FILE="${YSQ_TEST_ROOT}/etc/init.d/sing-box"
-FAILOVER_SYSTEMD_FILE="${YSQ_TEST_ROOT}/etc/systemd/system/ysq-failover.service"
-FAILOVER_OPENRC_FILE="${YSQ_TEST_ROOT}/etc/init.d/ysq-failover"
-FAILOVER_PID_FILE="${YSQ_TEST_ROOT}/run/ysq-failover.pid"
-FAILOVER_STATUS_FILE="${YSQ_TEST_ROOT}/var/lib/ysq-failover/status.json"
+AGENT_CONFIG_FILE="${TEST_ROOT}/etc/ysq-agent/config.json"
+AGENT_DATA_DIR="${TEST_ROOT}/var/lib/ysq-agent"
+AGENT_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/ysq-agent.service"
+AGENT_OPENRC_FILE="${TEST_ROOT}/etc/init.d/ysq-agent"
+AGENT_PID_FILE="${TEST_ROOT}/run/ysq-agent.pid"
+CONFIG_LOCK_FILE="${TEST_ROOT}/run/ysq-config.lock"
+CORE_DATA_DIR="${TEST_ROOT}/var/lib/sing-box"
+CORE_LOG_DIR="${TEST_ROOT}/var/log/sing-box"
+CORE_PID_FILE="${TEST_ROOT}/run/sing-box.pid"
+CORE_BIN_FILE="${TEST_ROOT}/usr/local/bin/sing-box"
+CORE_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/sing-box.service"
+CORE_OPENRC_FILE="${TEST_ROOT}/etc/init.d/sing-box"
+FAILOVER_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/ysq-failover.service"
+FAILOVER_OPENRC_FILE="${TEST_ROOT}/etc/init.d/ysq-failover"
+FAILOVER_PID_FILE="${TEST_ROOT}/run/ysq-failover.pid"
+FAILOVER_STATUS_FILE="${TEST_ROOT}/var/lib/ysq-failover/status.json"
 
 # 约定：操作函数返回 3 表示“用户主动取消”，不提示失败、不暂停
 CANCEL_RC=3
@@ -167,7 +169,7 @@ pause() { echo; read -rp "按回车返回..." _ || true; }
 #   - EXIT 时统一清理；面板每个操作结束后也会清理
 # -------------------------
 WORK_TAG="${BASHPID:-$$}.${RANDOM}"
-WORK_DIR="${YSQ_TEST_ROOT}/var/tmp/ysq-work.${WORK_TAG}"
+WORK_DIR="${TEST_ROOT}/var/tmp/sb-work.${WORK_TAG}"
 
 # 安装流程里为“覆盖状态文件前”留的备份；安装成功会删除它，退出时它还在就说明安装中途失败，
 # 此时把状态恢复到安装前，并且不留下 .prev 残留
@@ -179,8 +181,8 @@ cleanup_tmp() {
   fi
   rm -rf "$WORK_DIR" 2>/dev/null || true
   rm -f "${STATE_FILE}.tmp.${WORK_TAG}."* "${CONFIG_FILE}.tmp.${WORK_TAG}."* \
-    "$(dirname "$INFO_FILE")/.ysq-info.tmp.${WORK_TAG}."* \
-    "$(dirname "$YAML_FILE")/.ysq-yaml.tmp.${WORK_TAG}."* \
+    "$(dirname "$INFO_FILE")/.sb-info.tmp.${WORK_TAG}."* \
+    "$(dirname "$YAML_FILE")/.sb-yaml.tmp.${WORK_TAG}."* \
     "${CORE_BIN_FILE}.new.${WORK_TAG}" "${SINGBOX_PLUS_BIN}.new.${WORK_TAG}" \
     "${CORE_BIN_FILE}.restore.${WORK_TAG}" "${SINGBOX_PLUS_BIN}.restore.${WORK_TAG}" 2>/dev/null || true
 }
@@ -306,8 +308,8 @@ detect_service_manager() {
 
 # 只在入口调用一次
 detect_runtime() {
-  if [ -n "$YSQ_TEST_ROOT" ]; then
-    OS_NAME="YSQ isolated test"
+  if [ -n "$TEST_ROOT" ]; then
+    OS_NAME="isolated test"
     PKG_MANAGER="test"
     SERVICE_MANAGER="test"
     return 0
@@ -318,7 +320,7 @@ detect_runtime() {
 }
 
 pkg_update() {
-  [ -z "$YSQ_TEST_ROOT" ] || { err "测试模式禁止修改系统软件包。"; return 1; }
+  [ -z "$TEST_ROOT" ] || { err "测试模式禁止修改系统软件包。"; return 1; }
   case "$PKG_MANAGER" in
     apt)
       export DEBIAN_FRONTEND=noninteractive
@@ -332,7 +334,7 @@ pkg_update() {
 
 # 逐个安装：一次只装一个包，降低低内存机器上包管理器的峰值内存占用；任何一个失败立即返回失败
 pkg_install() {
-  [ -z "$YSQ_TEST_ROOT" ] || { err "测试模式禁止修改系统软件包。"; return 1; }
+  [ -z "$TEST_ROOT" ] || { err "测试模式禁止修改系统软件包。"; return 1; }
   local pkg
   [ "$PKG_MANAGER" != "apt" ] || export DEBIAN_FRONTEND=noninteractive
 
@@ -361,7 +363,7 @@ singbox_group_exists() {
 }
 
 ensure_singbox_user() {
-  [ -z "$YSQ_TEST_ROOT" ] || return 0
+  [ -z "$TEST_ROOT" ] || return 0
   local shell_path
 
   if ! singbox_group_exists; then
@@ -565,7 +567,7 @@ get_latest_singbox_plus_version() {
 install_singbox_plus_release() {
   local arch version base tar_name tmp_dir tar_file sums_file expect actual found_bin stage
 
-  [ -z "$YSQ_TEST_ROOT" ] || { err "隔离测试模式禁止联网下载 singbox-plus。"; return 1; }
+  [ -z "$TEST_ROOT" ] || { err "隔离测试模式禁止联网下载 singbox-plus。"; return 1; }
   arch="$(normalize_arch)"
   tmp_dir="$(new_work_dir)" || return 1
 
@@ -648,7 +650,7 @@ ensure_singbox_plus() {
 
 upgrade_singbox_plus_if_outdated() {
   local cur_ver="" latest_ver=""
-  [ -z "$YSQ_TEST_ROOT" ] || return 0
+  [ -z "$TEST_ROOT" ] || return 0
   singbox_plus_works "$SINGBOX_PLUS_BIN" || return 0
 
   cur_ver="$(singbox_plus_current_version "$SINGBOX_PLUS_BIN")"
@@ -679,10 +681,10 @@ install_if_changed() {
 
 # 清理旧版本遗留的日志裁剪脚本、timer、cron、grpcurl 与 Python failover worker
 cleanup_legacy_log_trim() {
-  local legacy_crontab="${YSQ_TEST_ROOT}/etc/crontabs/root"
+  local legacy_crontab="${TEST_ROOT}/etc/crontabs/root"
   local had_systemd_unit=0
-  if [ -e "${YSQ_TEST_ROOT}/etc/systemd/system/ysq-log-trim.timer" ] \
-      || [ -e "${YSQ_TEST_ROOT}/etc/systemd/system/ysq-log-trim.service" ]; then
+  if [ -e "${TEST_ROOT}/etc/systemd/system/ysq-log-trim.timer" ] \
+      || [ -e "${TEST_ROOT}/etc/systemd/system/ysq-log-trim.service" ]; then
     had_systemd_unit=1
   fi
   if [ "$SERVICE_MANAGER" = "systemd" ]; then
@@ -690,13 +692,13 @@ cleanup_legacy_log_trim() {
     systemctl stop ysq-log-trim.service >/dev/null 2>&1 || true
   fi
   rm -f \
-    "${YSQ_TEST_ROOT}/usr/local/libexec/ysq-singbox-log-trim" \
-    "${YSQ_TEST_ROOT}/etc/systemd/system/ysq-log-trim.timer" \
-    "${YSQ_TEST_ROOT}/etc/systemd/system/ysq-log-trim.service" \
-    "${YSQ_TEST_ROOT}/etc/periodic/hourly/ysq-singbox-log-trim" \
-    "${YSQ_TEST_ROOT}/run/ysq-log-trim.lock" \
-    "${YSQ_TEST_ROOT}/usr/local/libexec/ysq-grpcurl" \
-    "${YSQ_TEST_ROOT}/usr/local/libexec/ysq-failover.py"
+    "${TEST_ROOT}/usr/local/libexec/ysq-singbox-log-trim" \
+    "${TEST_ROOT}/etc/systemd/system/ysq-log-trim.timer" \
+    "${TEST_ROOT}/etc/systemd/system/ysq-log-trim.service" \
+    "${TEST_ROOT}/etc/periodic/hourly/ysq-singbox-log-trim" \
+    "${TEST_ROOT}/run/ysq-log-trim.lock" \
+    "${TEST_ROOT}/usr/local/libexec/ysq-grpcurl" \
+    "${TEST_ROOT}/usr/local/libexec/ysq-failover.py"
   if [ -f "$legacy_crontab" ] && grep -q '# ysq-log-trim$' "$legacy_crontab" 2>/dev/null; then
     sed -i '/# ysq-log-trim$/d' "$legacy_crontab"
   fi
@@ -814,7 +816,7 @@ service_stop() {
   state_write_guard || return $?
   flush_agent_traffic
   if [ "$SERVICE_MANAGER" = "test" ]; then
-    rm -f "${YSQ_TEST_ROOT}/run/test-singbox-running"
+    rm -f "${TEST_ROOT}/run/test-singbox-running"
     return 0
   fi
   case "$SERVICE_MANAGER" in
@@ -883,14 +885,14 @@ service_restart() {
   state_write_guard || return $?
   flush_agent_traffic
   if [ "$SERVICE_MANAGER" = "test" ]; then
-    if [ -f "${YSQ_TEST_ROOT}/run/test-restart-fail-once" ]; then
-      rm -f "${YSQ_TEST_ROOT}/run/test-restart-fail-once" "${YSQ_TEST_ROOT}/run/test-singbox-running"
+    if [ -f "${TEST_ROOT}/run/test-restart-fail-once" ]; then
+      rm -f "${TEST_ROOT}/run/test-restart-fail-once" "${TEST_ROOT}/run/test-singbox-running"
       return 1
     fi
-    [ ! -f "${YSQ_TEST_ROOT}/run/test-restart-fail" ] || return 1
-    mkdir -p "${YSQ_TEST_ROOT}/run"
-    : > "${YSQ_TEST_ROOT}/run/test-singbox-running"
-    printf '%s\n' restart >> "${YSQ_TEST_ROOT}/run/test-restarts"
+    [ ! -f "${TEST_ROOT}/run/test-restart-fail" ] || return 1
+    mkdir -p "${TEST_ROOT}/run"
+    : > "${TEST_ROOT}/run/test-singbox-running"
+    printf '%s\n' restart >> "${TEST_ROOT}/run/test-restarts"
     return 0
   fi
   case "$SERVICE_MANAGER" in
@@ -923,7 +925,7 @@ service_restart() {
       fi
       ;;
     none)
-      YSQ_SKIP_AGENT_FLUSH=1 service_stop
+      SKIP_AGENT_FLUSH=1 service_stop
       SING_BOX_BIN="$(resolve_singbox_bin)"
       if [ -z "$SING_BOX_BIN" ]; then
         err "未找到 sing-box 可执行文件。"
@@ -989,7 +991,7 @@ service_daemon_reload() {
 # -------------------------
 is_singbox_running() {
   if [ "$SERVICE_MANAGER" = "test" ]; then
-    [ -f "${YSQ_TEST_ROOT}/run/test-singbox-running" ]
+    [ -f "${TEST_ROOT}/run/test-singbox-running" ]
     return $?
   fi
   case "$SERVICE_MANAGER" in
@@ -1259,7 +1261,7 @@ def node_auto_name($s; $n; $region):
 # 通用工具
 # -------------------------
 need_root() {
-  [ -z "$YSQ_TEST_ROOT" ] || return 0
+  [ -z "$TEST_ROOT" ] || return 0
   if [ "$(id -u)" -ne 0 ]; then
     die "请使用 root 运行：sudo bash $0"
   fi
@@ -1426,14 +1428,68 @@ port_listen_lines() {
     }'
 }
 
-# 检查端口是否可用。返回：0 可用 / CANCEL_RC 用户选择放弃 / 脚本内冲突时 die
-#   - 脚本内其他节点已用同协议同端口：直接拒绝
+# 从 start_port 起递增寻找下一个未被脚本节点、内部预留端口或系统其他进程占用的可用端口。
+# start_port 本身可用时直接返回；扫到 65535 后从 MIN_NODE_PORT 回绕。
+suggest_free_node_port() {
+  local start_port="$1"
+  local proto="${2:-tcp}"
+  local ignore_tag="${3:-}"
+  local used_ports="" foreign_tcp="" foreign_udp="" p busy=$'\n'
+
+  if [ -f "$STATE_FILE" ]; then
+    used_ports="$(jq -r \
+      --arg proto "$proto" \
+      --arg ignore_tag "$ignore_tag" \
+      '
+      def uses_tcp($x): ($x == "tcp" or $x == "tcp+udp");
+      def uses_udp($x): ($x == "udp" or $x == "tcp+udp");
+      .nodes[]? |
+      (.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") then "tcp+udp" else "tcp" end)) as $np |
+      select(((uses_tcp($np) and uses_tcp($proto)) or (uses_udp($np) and uses_udp($proto))) and .tag != $ignore_tag) |
+      (.port | tonumber)
+      ' "$STATE_FILE" 2>/dev/null || true)"
+  fi
+
+  if command -v ss >/dev/null 2>&1; then
+    if [ "$proto" = "tcp" ] || [ "$proto" = "tcp+udp" ]; then
+      foreign_tcp="$(ss -tlnp 2>/dev/null | grep -v 'users:(("sing-box"' | awk 'NR>1 && NF>=4 {s=$4; sub(/^.*:/,"",s); if(s~/^[0-9]+$/) print s+0}' || true)"
+    fi
+    if [ "$proto" = "udp" ] || [ "$proto" = "tcp+udp" ]; then
+      foreign_udp="$(ss -ulnp 2>/dev/null | grep -v 'users:(("sing-box"' | awk 'NR>1 && NF>=4 {s=$4; sub(/^.*:/,"",s); if(s~/^[0-9]+$/) print s+0}' || true)"
+    fi
+  fi
+
+  if [ "$proto" = "tcp" ] || [ "$proto" = "tcp+udp" ]; then
+    busy+="${V2RAY_API_PORT}"$'\n'"${FAILOVER_API_PORT}"$'\n'
+  fi
+  [ -z "$used_ports" ] || busy+="${used_ports}"$'\n'
+  [ -z "$foreign_tcp" ] || busy+="${foreign_tcp}"$'\n'
+  [ -z "$foreign_udp" ] || busy+="${foreign_udp}"$'\n'
+
+  for ((p = start_port; p <= 65535; p++)); do
+    if [[ "$busy" != *$'\n'"${p}"$'\n'* ]]; then
+      echo "$p"
+      return 0
+    fi
+  done
+  for ((p = MIN_NODE_PORT; p < start_port; p++)); do
+    if [[ "$busy" != *$'\n'"${p}"$'\n'* ]]; then
+      echo "$p"
+      return 0
+    fi
+  done
+  echo "$start_port"
+}
+
+# 检查端口是否可用。mode=fatal（默认）冲突时 die；mode=warn 时 warn 并返回 1，供交互向导重试。
+#   - 脚本内其他节点已用同协议同端口：拒绝
 #   - 系统里被「非 sing-box」进程监听：提示并让用户确认
 #   - 仅被 sing-box 自己监听（覆盖重装 / 旧配置残留）：视为可用，重启后由新配置接管
 check_port_available() {
   local port="$1"
   local proto="${2:-tcp}"
   local ignore_tag="${3:-}"
+  local mode="${4:-fatal}"
   local lines="" foreign="" p warned=0
   local -a check_protos=()
 
@@ -1445,14 +1501,26 @@ check_port_available() {
 
   if [ "$proto" = "tcp" ] || [ "$proto" = "tcp+udp" ]; then
     if [ "$port" = "$V2RAY_API_PORT" ]; then
+      if [ "$mode" = "warn" ]; then
+        warn "TCP 端口 ${V2RAY_API_PORT} 已预留给本机 V2Ray API，请换一个端口。"
+        return 1
+      fi
       die "TCP 端口 ${V2RAY_API_PORT} 已预留给本机 V2Ray API，请换一个端口。"
     fi
     if [ "$port" = "$FAILOVER_API_PORT" ]; then
+      if [ "$mode" = "warn" ]; then
+        warn "TCP 端口 ${FAILOVER_API_PORT} 已预留给主备切换本机 API，请换一个端口。"
+        return 1
+      fi
       die "TCP 端口 ${FAILOVER_API_PORT} 已预留给主备切换本机 API，请换一个端口。"
     fi
   fi
 
   if port_used "$port" "$proto" "$ignore_tag"; then
+    if [ "$mode" = "warn" ]; then
+      warn "端口 ${port} (${proto^^}) 已经被当前脚本里的其他节点使用（或存在 TCP/UDP 冲突），请换一个端口。"
+      return 1
+    fi
     die "端口 ${port} (${proto^^}) 已经被当前脚本里的其他节点使用（或存在 TCP/UDP 冲突），请换一个端口。"
   fi
 
@@ -1475,9 +1543,57 @@ check_port_available() {
     if [ "${CLI_YES:-}" = "1" ]; then
       die "静默模式（-y）下检测到端口 ${port} (${proto^^}) 已被其他程序占用，已中止安装；请更换端口或释放该端口后重试。"
     fi
+    if [ "$mode" = "warn" ]; then
+      local ans=""
+      read_line "仍然继续使用这个端口？输入 y 继续，其他重新输入: " ans
+      [ "${ans,,}" = "y" ] && return 0
+      return 1
+    fi
     confirm_or_cancel "仍然继续使用这个端口？输入 y 继续: " || return $?
   fi
   return 0
+}
+
+# 交互式输入可用节点端口（结果写入 ASKED_NODE_PORT；输入 0 返回 CANCEL_RC；冲突时循环重输）。
+ASKED_NODE_PORT=""
+ask_available_node_port() {
+  local prompt="$1"
+  local default_port="$2"
+  local proto="${3:-tcp}"
+  local ignore_tag="${4:-}"
+  local allow_same="${5:-}"
+  local input_port="" rc=0
+
+  ASKED_NODE_PORT=""
+  while true; do
+    read_line "${prompt} [默认 ${default_port}，0 取消]: " input_port
+    input_port="$(trim "$input_port")"
+
+    if [ -z "$input_port" ]; then
+      input_port="$default_port"
+    elif [ "$input_port" = "0" ]; then
+      return "$CANCEL_RC"
+    elif ! valid_node_port "$input_port"; then
+      warn "端口输入错误，请输入 ${MIN_NODE_PORT}-65535 之间的数字，或输入 0 取消。"
+      continue
+    else
+      input_port="$((10#$input_port))"
+    fi
+
+    if [ -n "$allow_same" ] && [ "$input_port" = "$allow_same" ]; then
+      ASKED_NODE_PORT="$input_port"
+      return 0
+    fi
+
+    set +e
+    check_port_available "$input_port" "$proto" "$ignore_tag" "warn"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
+      ASKED_NODE_PORT="$input_port"
+      return 0
+    fi
+  done
 }
 
 # 主机名 / IP 合法性（只允许字母数字与 . : - _，且不能以 - 开头）
@@ -2007,8 +2123,8 @@ state_read() {
 # 用法：state_build <jq 参数...> '<filter>'
 # 结果写入新的临时文件，路径保存在 NEW_STATE；jq 失败直接 die，不会碰原 state
 NEW_STATE=""
-YSQ_ACTION_STATE_BASELINE=""
-YSQ_ACTION_WRITE_LOCKED=0
+ACTION_STATE_BASELINE=""
+ACTION_WRITE_LOCKED=0
 
 state_fingerprint() {
   local result
@@ -2026,16 +2142,16 @@ state_fingerprint() {
 # snapshot before using its indexes and keep FD 9 through apply and rollback.
 state_write_guard() {
   local current
-  [ "$YSQ_ACTION_WRITE_LOCKED" != 1 ] || return 0
+  [ "$ACTION_WRITE_LOCKED" != 1 ] || return 0
   acquire_config_lock || return $?
-  if [ -n "$YSQ_ACTION_STATE_BASELINE" ]; then
+  if [ -n "$ACTION_STATE_BASELINE" ]; then
     current="$(state_fingerprint)" || { err "无法读取配置状态，请重试。"; return 1; }
-    if [ "$current" != "$YSQ_ACTION_STATE_BASELINE" ]; then
+    if [ "$current" != "$ACTION_STATE_BASELINE" ]; then
       warn "配置已被另一项操作更新，本次修改已取消；请重新打开该操作并选择。"
       return "$CANCEL_RC"
     fi
   fi
-  YSQ_ACTION_WRITE_LOCKED=1
+  ACTION_WRITE_LOCKED=1
 }
 
 state_build() {
@@ -2233,7 +2349,7 @@ ensure_tuic_cert() {
 
   tuic_sni="$(state_get '.tuic_sni')"
 
-  if [ -z "$YSQ_TEST_ROOT" ]; then
+  if [ -z "$TEST_ROOT" ]; then
     install -d -m 750 -o root -g sing-box "$CERT_DIR" || return 1
   else
     mkdir -p "$CERT_DIR" && chmod 750 "$CERT_DIR" || return 1
@@ -2295,7 +2411,7 @@ EOF
     return 1
   fi
 
-  if [ -z "$YSQ_TEST_ROOT" ]; then
+  if [ -z "$TEST_ROOT" ]; then
     install -m 640 -o root -g sing-box "$wd/tuic.key" "$KEY_FILE" || { rm -rf "$wd"; return 1; }
     install -m 644 -o root -g sing-box "$wd/tuic.crt" "$CERT_FILE" || { rm -rf "$wd"; return 1; }
   else
@@ -2762,7 +2878,7 @@ landing_pool_menu() {
   local lchoice
 
   while true; do
-    step "落地节点池管理"
+    step "落地管理"
     list_landings_table || true
     echo
     echo "1) 添加落地节点"
@@ -2780,31 +2896,104 @@ landing_pool_menu() {
   done
 }
 
-# 从落地池里选择一个已有的落地（只选择，不在这里新建 / 修改，那些都在「落地节点池管理」里做）。
-# 选中返回 0（结果在 SEL_LANDING_ID / SEL_LANDING_DISPLAY）；取消或池为空返回 CANCEL_RC
+# 在选择落地过程中现场新建落地节点：
+#   - 子 shell 内执行以保持 set -e，并在写盘后自动释放 FD 9 锁
+#   - 成功后刷新当前向导的 ACTION_STATE_BASELINE，并将新建落地写入 CREATED_LANDING_ID / CREATED_LANDING_DISPLAY
+CREATED_LANDING_ID=""
+CREATED_LANDING_DISPLAY=""
+create_landing_inline() {
+  local rc=0 before_count after_count
+  CREATED_LANDING_ID=""
+  CREATED_LANDING_DISPLAY=""
+  before_count="$(landing_count)"
+
+  set +e
+  (
+    set -e
+    ACTION_WRITE_LOCKED=0
+    add_landing_wizard
+  )
+  rc=$?
+  set -e
+
+  if [ "$rc" -eq 0 ]; then
+    after_count="$(landing_count)"
+    if [ "$after_count" -gt "$before_count" ]; then
+      if [ -n "$ACTION_STATE_BASELINE" ]; then
+        ACTION_STATE_BASELINE="$(state_fingerprint)" || return 1
+      fi
+      IFS=$'\x1f' read -r CREATED_LANDING_ID CREATED_LANDING_DISPLAY < <(
+        jq -r '.landings[-1] | [.id, .display] | join("\u001f")' "$STATE_FILE"
+      )
+      return 0
+    fi
+    return 1
+  fi
+  return "$rc"
+}
+
+# 从落地池中选择落地，也支持现场输入 n 新建落地（落地池为空时直接引导新建）。
+# 选中返回 0（结果在 SEL_LANDING_ID / SEL_LANDING_DISPLAY）；取消返回 CANCEL_RC。
 # 调用方直接裸调用，不要写成 select_landing || ...（否则函数内部的 set -e 会失效）
 SEL_LANDING_ID=""
 SEL_LANDING_DISPLAY=""
 select_landing() {
-  local count pick real_idx
-
-  count="$(landing_count)"
-  if [ "$count" -eq 0 ]; then
-    warn "落地节点池是空的。请先回到主菜单「落地节点池管理」添加落地节点，再来创建 / 切换中转节点。"
-    return "$CANCEL_RC"
-  fi
+  local count pick real_idx rc=0 cur_fp=""
 
   while true; do
+    count="$(landing_count)"
+    if [ "$count" -eq 0 ]; then
+      warn "当前落地池为空。"
+      confirm_or_cancel "是否立即新建一个落地节点？输入 y 新建 [默认 y]: " y "已取消。" || return $?
+      set +e
+      create_landing_inline
+      rc=$?
+      set -e
+      if [ "$rc" -eq 0 ]; then
+        SEL_LANDING_ID="$CREATED_LANDING_ID"
+        SEL_LANDING_DISPLAY="$CREATED_LANDING_DISPLAY"
+        return 0
+      fi
+      if [ "$rc" -eq "$CANCEL_RC" ]; then
+        return "$CANCEL_RC"
+      fi
+      warn "新建落地节点未完成。"
+      continue
+    fi
+
     echo
     echo "请选择落地节点："
     list_landings_table || true
+    echo "  n) 新建落地节点"
     echo "  0) 取消"
-    read_line "请输入序号: " pick
+    read_line "请输入序号或 n: " pick
     pick="$(trim "$pick")"
 
     if [ -z "$pick" ] || [ "$pick" = "0" ]; then
       warn "已取消。"
       return "$CANCEL_RC"
+    fi
+
+    if [ "${pick,,}" = "n" ]; then
+      set +e
+      create_landing_inline
+      rc=$?
+      set -e
+      if [ "$rc" -eq 0 ]; then
+        SEL_LANDING_ID="$CREATED_LANDING_ID"
+        SEL_LANDING_DISPLAY="$CREATED_LANDING_DISPLAY"
+        return 0
+      fi
+      if [ -n "$ACTION_STATE_BASELINE" ]; then
+        cur_fp="$(state_fingerprint 2>/dev/null || true)"
+        if [ -n "$cur_fp" ] && [ "$cur_fp" != "$ACTION_STATE_BASELINE" ]; then
+          return "$CANCEL_RC"
+        fi
+      fi
+      if [ "$rc" -ne "$CANCEL_RC" ]; then
+        warn "新建落地节点未完成，请重新选择。"
+      fi
+      continue
     fi
 
     if valid_index "$pick" "$count"; then
@@ -2820,19 +3009,60 @@ select_landing() {
 
 SEL_BACKUP_LANDING_ID=""
 select_backup_landing() {
-  local primary="$1" pick count idx
+  local primary="$1" pick count idx rc=0 cur_fp=""
   SEL_BACKUP_LANDING_ID=""
-  count="$(landing_count)"
-  echo
-  echo "请选择备用落地："
-  list_landings_table || true
-  read_line "选择备用落地序号，0 表示不启用 [默认 0]: " pick
-  pick="$(trim "$pick")"
-  [ -n "$pick" ] && [ "$pick" != "0" ] || return 0
-  valid_index "$pick" "$count" || { err "备用落地序号无效。"; return 1; }
-  idx=$((10#$pick - 1))
-  SEL_BACKUP_LANDING_ID="$(jq -r --argjson i "$idx" '.landings[$i].id' "$STATE_FILE")"
-  [ "$SEL_BACKUP_LANDING_ID" != "$primary" ] || { err "备用落地不能与主落地相同。"; return 1; }
+
+  while true; do
+    count="$(landing_count)"
+    echo
+    echo "请选择备用落地："
+    list_landings_table || true
+    echo "  n) 新建备用落地"
+    echo "  0) 不启用"
+    read_line "请输入序号、n 新建，或 0 不启用 [默认 0]: " pick
+    pick="$(trim "$pick")"
+
+    if [ -z "$pick" ] || [ "$pick" = "0" ]; then
+      SEL_BACKUP_LANDING_ID=""
+      return 0
+    fi
+
+    if [ "${pick,,}" = "n" ]; then
+      set +e
+      create_landing_inline
+      rc=$?
+      set -e
+      if [ "$rc" -eq 0 ]; then
+        SEL_BACKUP_LANDING_ID="$CREATED_LANDING_ID"
+        info "已选择备用落地：${CREATED_LANDING_DISPLAY}"
+        return 0
+      fi
+      if [ -n "$ACTION_STATE_BASELINE" ]; then
+        cur_fp="$(state_fingerprint 2>/dev/null || true)"
+        if [ -n "$cur_fp" ] && [ "$cur_fp" != "$ACTION_STATE_BASELINE" ]; then
+          return "$CANCEL_RC"
+        fi
+      fi
+      if [ "$rc" -ne "$CANCEL_RC" ]; then
+        warn "新建备用落地未完成，请重新选择。"
+      fi
+      continue
+    fi
+
+    if ! valid_index "$pick" "$count"; then
+      warn "无效选项，请重新选择。"
+      continue
+    fi
+
+    idx=$((10#$pick - 1))
+    SEL_BACKUP_LANDING_ID="$(jq -r --argjson i "$idx" '.landings[$i].id' "$STATE_FILE")"
+    if [ "$SEL_BACKUP_LANDING_ID" = "$primary" ]; then
+      warn "备用落地不能与主落地相同，请重新选择。"
+      SEL_BACKUP_LANDING_ID=""
+      continue
+    fi
+    return 0
+  done
 }
 
 # -------------------------
@@ -2896,6 +3126,7 @@ prepare_add_node() {
   local landing_id="${4:-}"
   local backup_landing_id="${5:-}"
   local node_psk="${6:-}"
+  local skip_port_check="${7:-0}"
   local protocol tag name
 
   case "$type" in
@@ -2904,7 +3135,9 @@ prepare_add_node() {
     *)       protocol="tcp" ;;
   esac
 
-  check_port_available "$port" "$protocol" || return $?
+  if [ "$skip_port_check" != "1" ]; then
+    check_port_available "$port" "$protocol" || return $?
+  fi
 
   if [[ "$type" == snell* ]]; then
     if [ -z "$node_psk" ]; then
@@ -2947,7 +3180,7 @@ add_node_wizard() {
   need_state
   step "添加节点"
 
-  local choice port outbound_choice type_base landing_id="" backup_landing_id="" node_psk=""
+  local choice port outbound_choice type_base proto base_port suggested_port port_prompt landing_id="" backup_landing_id="" node_psk=""
 
   echo "1) VLESS"
   echo "2) TUIC v5"
@@ -2956,17 +3189,16 @@ add_node_wizard() {
   echo "0) 返回"
   read_line "请选择: " choice
   case "$choice" in
-    1) type_base="vless" ;;
-    2) type_base="tuic" ;;
-    3) type_base="ss2022" ;;
-    4) type_base="snell" ;;
+    1) type_base="vless";  proto="tcp";     base_port="$VLESS_DIRECT_PORT";  port_prompt="请输入 VLESS 端口" ;;
+    2) type_base="tuic";   proto="udp";     base_port="$TUIC_DIRECT_PORT";   port_prompt="请输入 TUIC 端口" ;;
+    3) type_base="ss2022"; proto="tcp+udp"; base_port="$SS2022_DIRECT_PORT"; port_prompt="请输入 SS-2022 端口" ;;
+    4) type_base="snell";  proto="tcp";     base_port="$SNELL_DIRECT_PORT";  port_prompt="请输入 Snell v${SNELL_VERSION} 端口" ;;
     0) return "$CANCEL_RC" ;;
     *) warn "输入错误。"; return 1 ;;
   esac
 
-  # 先确定出口，再填端口：选了中转却没有落地时，不会白填一遍端口
   echo
-  echo "请选择出站方式："
+  echo "请选择出口："
   echo "1) 直出"
   echo "2) 落地中转"
   read_line "请输入 1 或 2 [默认 1]: " outbound_choice
@@ -2984,20 +3216,17 @@ add_node_wizard() {
     *) warn "输入错误。"; return 1 ;;
   esac
 
-  case "$type_base" in
-    vless)  port="$(ask_node_port "请输入 VLESS 端口" "$VLESS_DIRECT_PORT")" ;;
-    tuic)   port="$(ask_node_port "请输入 TUIC 端口" "$TUIC_DIRECT_PORT")" ;;
-    ss2022) port="$(ask_node_port "请输入 SS-2022 端口" "$SS2022_DIRECT_PORT")" ;;
-    snell)
-      port="$(ask_node_port "请输入 Snell v${SNELL_VERSION} 端口" "$SNELL_DIRECT_PORT")"
-      node_psk="$(ask_snell_psk)"
-      ;;
-  esac
+  suggested_port="$(suggest_free_node_port "$base_port" "$proto")"
+  ask_available_node_port "$port_prompt" "$suggested_port" "$proto"
+  port="$ASKED_NODE_PORT"
+  if [ "$type_base" = "snell" ]; then
+    node_psk="$(ask_snell_psk)"
+  fi
 
   if [ -n "$landing_id" ]; then
-    prepare_add_node "${type_base}-relay" "$port" "landing" "$landing_id" "$backup_landing_id" "$node_psk"
+    prepare_add_node "${type_base}-relay" "$port" "landing" "$landing_id" "$backup_landing_id" "$node_psk" 1
   else
-    prepare_add_node "${type_base}-direct" "$port" "direct" "" "" "$node_psk"
+    prepare_add_node "${type_base}-direct" "$port" "direct" "" "" "$node_psk" 1
   fi
 
   apply_state
@@ -3119,7 +3348,7 @@ modify_node_wizard() {
   echo "端口: ${old_port}"
   if [[ "$type" == ss2022* ]]; then
     echo "加密: ${SS2022_METHOD}"
-    echo "禁CN: $([ "$block_cn" = "true" ] && echo "已开启" || echo "已关闭")"
+    echo "禁CN直连: $([ "$block_cn" = "true" ] && echo "已开启" || echo "已关闭")"
   elif [[ "$type" == snell* ]]; then
     echo "版本: Snell v${SNELL_VERSION} (mode: ${SNELL_MODE})"
     echo "PSK:  ${node_psk}"
@@ -3146,21 +3375,21 @@ modify_node_wizard() {
   else
     echo "2) 修改入站 SNI"
   fi
-  echo "3) 修改出口方式"
+  echo "3) 修改出口"
   echo "4) 设置 / 取消备用落地"
   if [[ "$type" == ss2022* ]]; then
-    echo "5) 禁 CN 方向 [$([ "$block_cn" = "true" ] && echo "已开启" || echo "已关闭")]"
+    echo "5) 禁CN直连 [$([ "$block_cn" = "true" ] && echo "已开启" || echo "已关闭")]"
   fi
   echo "0) 返回"
   read_line "请输入选项: " mod_choice
   case "$mod_choice" in
     1)
-      new_port="$(ask_node_port "请输入新端口" "$old_port")"
+      ask_available_node_port "请输入新端口" "$old_port" "$protocol" "$old_tag" "$old_port"
+      new_port="$ASKED_NODE_PORT"
       if [ "$new_port" = "$old_port" ]; then
         info "端口未改变。"
         return "$CANCEL_RC"
       fi
-      check_port_available "$new_port" "$protocol" "$old_tag"
       new_tag="${type}-${new_port}"
       new_name="$(make_node_name "$type" "$new_port" "$outbound_type" "$landing_id" "$old_tag")"
       state_build --argjson i "$real_idx" \
@@ -3193,7 +3422,7 @@ modify_node_wizard() {
           info "TUIC SNI 为所有 TUIC 节点共用，修改后会自动重新生成自签证书。"
         else
           current_sni="$(state_get '.reality_sni')"
-          info "Reality SNI 为所有 VLESS 节点共用。落地侧的 IP / 端口 / SNI 请到「落地节点池管理」修改。"
+          info "Reality SNI 为所有 VLESS 节点共用。落地侧的 IP / 端口 / SNI 请到「落地管理」修改。"
         fi
         new_sni="$(ask_sni "请输入新 SNI" "$current_sni")"
         if [ "$new_sni" = "$current_sni" ]; then
@@ -3208,7 +3437,7 @@ modify_node_wizard() {
       fi
       ;;
     3)
-      echo "请选择新出站方式："
+      echo "请选择新出口："
       echo "1) 改为直出"
       echo "2) 改为落地中转"
       echo "0) 返回"
@@ -3269,10 +3498,10 @@ modify_node_wizard() {
         warn "无效选项。"
         return 1
       fi
-      info "禁 CN 方向通过 sing-box 路由层规则集（geoip-cn.srs + rule_set_ip_cidr_match_source）拒绝来自中国大陆源 IP 的连接。"
+      info "禁CN直连通过 sing-box 路由层规则集（geoip-cn.srs + rule_set_ip_cidr_match_source）拒绝来自中国大陆源 IP 的连接。"
       info "首次启用需要服务器能访问 GitHub 下载规则集，之后走本地缓存。"
-      echo "1) 开启禁 CN 方向"
-      echo "2) 关闭禁 CN 方向"
+      echo "1) 开启禁CN直连"
+      echo "2) 关闭禁CN直连"
       echo "0) 返回"
       local default_cn_opt="1"
       [ "$block_cn" = "true" ] && default_cn_opt="2"
@@ -3285,7 +3514,7 @@ modify_node_wizard() {
         *) warn "无效选项。"; return 1 ;;
       esac
       if [ "$new_block_cn" = "$block_cn" ]; then
-        info "禁 CN 方向状态未改变。"
+        info "禁CN直连状态未改变。"
         return "$CANCEL_RC"
       fi
       state_build --argjson i "$real_idx" --argjson b "$new_block_cn" \
@@ -3991,7 +4220,7 @@ update_core_wizard() {
 
 refresh_ip_wizard() {
   need_state
-  step "刷新公网 IP"
+  step "刷新配置 IP"
 
   local current_ver current_ip choice new_ip new_ver
 
@@ -4369,13 +4598,13 @@ render_config() {
             {type:"remote",tag:.tag,format:.format,url:.url,
              update_interval:(.update_interval // "1d"),http_client:rule_set_http_client} end ]
           + (if (cn_block_nodes | length) > 0 then
-             [{type:"remote",tag:"ysq-geoip-cn",format:"binary",url:$geoip_cn_url,
+             [{type:"remote",tag:"geoip-cn",format:"binary",url:$geoip_cn_url,
                update_interval:"1d",http_client:rule_set_http_client}]
              else [] end)
         ),
         "rules": (
           (if (cn_block_nodes | length) > 0 then
-           [{inbound:[cn_block_nodes[] | .tag],rule_set:["ysq-geoip-cn"],rule_set_ip_cidr_match_source:true,action:"reject"}]
+           [{inbound:[cn_block_nodes[] | .tag],rule_set:["geoip-cn"],rule_set_ip_cidr_match_source:true,action:"reject"}]
            else [] end)
           + (if ((($s.blocked_domains//[])|length)+(($s.direct_domains//[])|length)+(($s.routing_rule_sets//[])|length))>0
              then [{action:"sniff",timeout:"300ms"}] else [] end)
@@ -4463,12 +4692,12 @@ render_info() {
 
   out_dir="$(dirname "$out_file")"
   mkdir -p "$out_dir" || return 1
-  tmp="$(mktemp "${out_dir}/.ysq-info.tmp.${WORK_TAG}.XXXXXX")" || return 1
+  tmp="$(mktemp "${out_dir}/.sb-info.tmp.${WORK_TAG}.XXXXXX")" || return 1
 
   {
     cat <<INFO
 ==============================
-ysq sing-box 节点信息（按用户）
+sing-box 节点信息（按用户）
 ==============================
 服务器地址: ${server_ip} (${ip_version})
 ${user_label}: ${default_name:-"-"}
@@ -4527,7 +4756,7 @@ INFO
       if [[ "$type" == ss2022* ]]; then
         echo "加密方式: ${SS2022_METHOD}"
         echo "SS-2022 密钥: ${raw_secret}"
-        echo "禁CN方向: $([ "$block_cn" = "true" ] && echo "已开启（拒绝 CN 源 IP）" || echo "已关闭")"
+        echo "禁CN直连: $([ "$block_cn" = "true" ] && echo "已开启（拒绝 CN 源 IP）" || echo "已关闭")"
       elif [[ "$type" == snell* ]]; then
         echo "Snell 版本: v${SNELL_VERSION} (mode: ${SNELL_MODE})"
         echo "Snell PSK: ${raw_secret}"
@@ -4607,7 +4836,7 @@ render_yaml() {
 
   out_dir="$(dirname "$out_file")"
   mkdir -p "$out_dir" || return 1
-  tmp="$(mktemp "${out_dir}/.ysq-yaml.tmp.${WORK_TAG}.XXXXXX")" || return 1
+  tmp="$(mktemp "${out_dir}/.sb-yaml.tmp.${WORK_TAG}.XXXXXX")" || return 1
 
   cat > "$tmp" <<YAML
 mixed-port: 7890
@@ -5027,11 +5256,11 @@ PANEL
 
 # 判断一个文件是不是「我们自己的脚本」：
 #   必须是普通文件、以 #! 开头（排除 ELF 二进制，如 /bin/bash）、并含脚本标识
-is_ysq_script() {
+is_panel_script() {
   local f="${1:-}"
   [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] || return 1
   [ "$(head -c 2 "$f" 2>/dev/null)" = "#!" ] || return 1
-  grep -q "ysq sing-box" "$f" 2>/dev/null
+  grep -qE '(ysq sing-box|sing-box 管理面板)' "$f" 2>/dev/null
 }
 
 # 是否指向 bash 解释器本身
@@ -5083,7 +5312,7 @@ download_script_file() {
     if [ "$quiet" = "1" ]; then
       if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 60 \
           -H "Accept: application/vnd.github.raw+json" \
-          -H "User-Agent: ysq-singbox-panel" \
+          -H "User-Agent: singbox-panel" \
           -o "$dest" "$api_url" 2>/dev/null; then
         return 0
       fi
@@ -5091,7 +5320,7 @@ download_script_file() {
       warn "主地址下载失败，正在自动回退到 GitHub API（绕过 Fastly CDN）：${api_url}"
       if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 60 \
           -H "Accept: application/vnd.github.raw+json" \
-          -H "User-Agent: ysq-singbox-panel" \
+          -H "User-Agent: singbox-panel" \
           -o "$dest" "$api_url"; then
         return 0
       fi
@@ -5105,13 +5334,13 @@ download_script_file() {
 # 来源按优先级：
 #   1) 本地脚本文件（bash script.sh）
 #   2) 已存在的 INSTALLER_FILE
-#   3) 环境变量 YSQ_SCRIPT_URL 指定的下载地址（适用于 curl | bash / bash <(curl ...)）
+#   3) 环境变量 SCRIPT_URL 指定的下载地址（适用于 curl | bash / bash <(curl ...)）
 # 管道运行时 BASH_SOURCE[0] 为空或为 /dev/fd/N，$0 可能是 "bash"：
 # 这里既不使用 $0，也要求来源是以 #! 开头且含标识的普通文件，因此绝不会把 bash 二进制复制成脚本。
 save_self() {
-  local src="${BASH_SOURCE[0]:-}" wd tmp
+  local src="${BASH_SOURCE[0]:-}" wd tmp script_url="${SCRIPT_URL:-${YSQ_SCRIPT_URL:-$DEFAULT_SCRIPT_URL}}"
 
-  if [ -n "$src" ] && ! is_shell_binary "$src" && is_ysq_script "$src"; then
+  if [ -n "$src" ] && ! is_shell_binary "$src" && is_panel_script "$src"; then
     if ! [ "$src" -ef "$INSTALLER_FILE" ]; then
       install -m 755 "$src" "$INSTALLER_FILE" 2>/dev/null || { warn "保存脚本到 ${INSTALLER_FILE} 失败。"; return 1; }
     fi
@@ -5119,22 +5348,22 @@ save_self() {
     return 0
   fi
 
-  if is_ysq_script "$INSTALLER_FILE"; then
+  if is_panel_script "$INSTALLER_FILE"; then
     chmod +x "$INSTALLER_FILE" 2>/dev/null || true
     return 0
   fi
 
-  # 管道 / 进程替换运行时没有本地文件：从发布地址（默认 GitHub，可用环境变量 YSQ_SCRIPT_URL 覆盖）下载一份
+  # 管道 / 进程替换运行时没有本地文件：从发布地址（默认 GitHub，可用环境变量 SCRIPT_URL 覆盖）下载一份
   wd="$(new_work_dir)"
   tmp="${wd}/${INSTALLER_NAME}"
-  if download_script_file "${YSQ_SCRIPT_URL:-$DEFAULT_SCRIPT_URL}" "$tmp" 1 && is_ysq_script "$tmp"; then
+  if download_script_file "$script_url" "$tmp" 1 && is_panel_script "$tmp"; then
     install -m 755 "$tmp" "$INSTALLER_FILE"
     rm -rf "$wd"
     return 0
   fi
   rm -rf "$wd"
 
-  warn "当前通过管道 / 进程替换运行，没有本地脚本文件，且从 ${YSQ_SCRIPT_URL:-$DEFAULT_SCRIPT_URL} 下载失败，未能保存到 ${INSTALLER_FILE}，因此不会创建 ysq 快捷命令。"
+  warn "当前通过管道 / 进程替换运行，没有本地脚本文件，且从 ${script_url} 下载失败，未能保存到 ${INSTALLER_FILE}，因此不会创建 ysq 快捷命令。"
   warn "如需 ysq 命令：先把脚本保存为文件再执行（curl -fsSLo ${INSTALLER_NAME} <脚本地址> && bash ${INSTALLER_NAME}）。"
   return 1
 }
@@ -5160,7 +5389,7 @@ do_uninstall() {
   rm -rf "$(dirname "$FAILOVER_STATUS_FILE")"
   rm -rf "$CORE_DATA_DIR" "$CORE_LOG_DIR"
   rm -f "$INFO_FILE" "$YAML_FILE" "$PANEL_FILE"
-  rm -f "${YSQ_TEST_ROOT}/usr/local/libexec/ysq-agent.py" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$AGENT_PID_FILE"
+  rm -f "${TEST_ROOT}/usr/local/libexec/ysq-agent.py" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$AGENT_PID_FILE"
 
   if [ "$keep" = "1" ]; then
     # 配置目录里除状态文件外全部删除（config.json / 证书 / 临时文件）
@@ -5179,29 +5408,29 @@ do_uninstall() {
 }
 
 uninstall_all() {
-  step "删除 sing-box"
+  step "卸载 sing-box"
 
   local mode
 
-  echo "1) 彻底删除"
+  echo "1) 彻底卸载"
   echo "2) 仅卸载程序，保留数据"
   echo "0) 取消"
   read_line "请选择: " mode
 
   case "$mode" in
     1)
-      confirm_or_cancel "确认彻底删除 sing-box 及全部节点数据？输入 y 确认: " || return $?
+      confirm_or_cancel "确认彻底卸载 sing-box 及全部节点数据？输入 y 确认: " || return $?
       do_uninstall 0
-      ok "已彻底删除。"
+      ok "已彻底卸载。"
       ;;
     2)
       if [ ! -f "$STATE_FILE" ]; then
         warn "未找到 ${STATE_FILE}，没有可保留的节点数据。"
         return 1
       fi
-      confirm_or_cancel "确认删除 sing-box 并保留节点数据？输入 y 确认: " || return $?
+      confirm_or_cancel "确认卸载 sing-box 并保留节点数据？输入 y 确认: " || return $?
       do_uninstall 1
-      ok "已删除 sing-box，节点数据已保留：${STATE_FILE}"
+      ok "已卸载 sing-box，节点数据已保留：${STATE_FILE}"
       info "该文件含 UUID / Reality 私钥，请妥善保管（权限 600）。"
       info "重新安装：bash ${INSTALLER_FILE} [vless=端口 tuic=端口 ss2022=端口 snell=端口 -y]，会自动沿用该文件，不会覆盖。"
       ;;
@@ -5216,14 +5445,14 @@ uninstall_all() {
 # 更新面板：下载新脚本 -> 校验 -> 原子替换 -> 用新脚本执行 upgrade（保留数据）
 # -------------------------
 script_version_of() {
-  sed -n 's/^YSQ_VERSION="\(.*\)"$/\1/p' "$1" 2>/dev/null | head -n 1
+  sed -nE 's/^(YSQ_)?VERSION="([^"]*)"$/\2/p' "$1" 2>/dev/null | head -n 1
 }
 
 # 新版脚本执行：沿用状态文件，刷新服务单元 / 日志裁剪，重新渲染并重启
 upgrade_action() {
   need_root
   need_state
-  step "升级面板"
+  step "更新面板"
 
   ensure_state_defaults || die "状态文件规范化失败，请检查 ${STATE_FILE}。"
   install_deps
@@ -5249,22 +5478,22 @@ update_panel_wizard() {
   need_state
   step "更新面板"
 
-  local url="${YSQ_SCRIPT_URL:-$DEFAULT_SCRIPT_URL}"
+  local url="${SCRIPT_URL:-${YSQ_SCRIPT_URL:-$DEFAULT_SCRIPT_URL}}"
   local wd tmp new_ver confirm_prompt confirm_default new_file bak
 
   wd="$(new_work_dir)"
   tmp="${wd}/${INSTALLER_NAME}"
 
-  info "当前面板版本：${YSQ_VERSION}"
+  info "当前面板版本：${VERSION}"
   info "下载地址：${url}"
 
   if ! download_script_file "$url" "$tmp" 0; then
     rm -rf "$wd"
     die "下载失败，现有面板未改动。请检查网络或 GitHub 访问。"
   fi
-  if ! is_ysq_script "$tmp"; then
+  if ! is_panel_script "$tmp"; then
     rm -rf "$wd"
-    die "下载的内容不是有效的 ysq 脚本（可能是 404 页面或被拦截），现有面板未改动。"
+    die "下载的内容不是有效的面板脚本（可能是 404 页面或被拦截），现有面板未改动。"
   fi
   if ! bash -n "$tmp" 2>/dev/null; then
     rm -rf "$wd"
@@ -5276,13 +5505,13 @@ update_panel_wizard() {
   # 本脚本是定制版本，上游原版更新会覆盖多用户管理与流量统计，阻止误更新。
   if ! grep -q '^# YSQ_CUSTOM_MULTIUSER_STATS_41453=1$' "$tmp"; then
     warn "远端不是带有用户管理 / V2Ray 统计的定制版，已拒绝覆盖当前面板。"
-    info "如需更新，请将带相同定制功能的新脚本发布到你控制的地址，并设置 YSQ_SCRIPT_URL。"
+    info "如需更新，请将带相同定制功能的新脚本发布到你控制的地址，并设置 SCRIPT_URL。"
     return 1
   fi
 
   if ! grep -q '^# YSQ_CENTRAL_MANAGEMENT_V1=1$' "$tmp"; then
     warn "远端缺少本版中控兼容标识，已拒绝旧版本覆盖。"
-    info "请将本版完整脚本发布至自己的更新地址，并设置 YSQ_SCRIPT_URL。"
+    info "请将本版完整脚本发布至自己的更新地址，并设置 SCRIPT_URL。"
     return 1
   fi
 
@@ -5321,7 +5550,7 @@ update_panel_wizard() {
     return 1
   fi
 
-  ok "面板已更新（${YSQ_VERSION} -> ${new_ver:-新版}），节点数据已保留。旧脚本备份在 ${bak}。"
+  ok "面板已更新（${VERSION} -> ${new_ver:-新版}），节点数据已保留。旧脚本备份在 ${bak}。"
   return "$RESTART_PANEL_RC"
 }
 
@@ -5337,8 +5566,8 @@ run_action() {
 
   (
     set -e
-    YSQ_ACTION_WRITE_LOCKED=0
-    YSQ_ACTION_STATE_BASELINE="$(state_fingerprint)" || die "无法读取操作开始时的配置状态。"
+    ACTION_WRITE_LOCKED=0
+    ACTION_STATE_BASELINE="$(state_fingerprint)" || die "无法读取操作开始时的配置状态。"
     "$@"
   )
   rc=$?
@@ -5382,17 +5611,19 @@ singbox_management_menu() {
     echo
     echo "1) 查看 sing-box 日志"
     echo "2) 重启 sing-box"
-    echo "3) 更新 sing-box 内核"
-    echo "4) 更新面板"
-    echo "5) 删除 sing-box"
+    echo "3) 刷新配置 IP"
+    echo "4) 更新 sing-box 内核"
+    echo "5) 更新面板"
+    echo "6) 卸载 sing-box"
     echo "0) 返回"
     read_line "请输入选项: " choice
     case "$choice" in
       1) act show_logs ;;
       2) act restart_wizard ;;
-      3) act update_core_wizard ;;
-      4) act update_panel_wizard ;;
-      5) act uninstall_all ;;
+      3) act refresh_ip_wizard ;;
+      4) act update_core_wizard ;;
+      5) act update_panel_wizard ;;
+      6) act uninstall_all ;;
       0) return 0 ;;
       *) warn "输入错误。" ;;
     esac
@@ -5409,7 +5640,7 @@ panel_menu() {
   while true; do
     echo
     echo -e "${C_BOLD}==============================${C_RESET}"
-    echo -e "${C_BOLD} ysq sing-box 管理面板  v${YSQ_VERSION}${C_RESET}"
+    echo -e "${C_BOLD} sing-box 管理面板  v${VERSION}${C_RESET}"
     echo -e "${C_BOLD}==============================${C_RESET}"
     print_status_bar
     print_listen_summary
@@ -5418,12 +5649,17 @@ panel_menu() {
     list_nodes_table || true
     echo
 
-    echo "1)  查看节点直链        7)  用户管理"
-    echo "2)  查看 Clash YAML     8)  流量统计"
-    echo "3)  添加节点            9)  分流管理"
-    echo "4)  删除节点            10) 刷新公网 IP"
-    echo "5)  修改节点            11) 中控连接管理"
-    echo "6)  落地节点池管理      12) sing-box 管理"
+    echo "1)  查看节点直链"
+    echo "2)  查看 Clash YAML"
+    echo "3)  添加节点"
+    echo "4)  删除节点"
+    echo "5)  修改节点"
+    echo "6)  落地管理"
+    echo "7)  用户管理"
+    echo "8)  流量统计"
+    echo "9)  分流管理"
+    echo "10) 中控连接管理"
+    echo "11) sing-box 管理"
     echo "0)  退出"
     echo "=============================="
     read_line "请输入选项: " choice
@@ -5437,9 +5673,8 @@ panel_menu() {
       7) user_management_menu ;;
       8) act show_traffic_stats ;;
       9) block_website_menu ;;
-      10) act refresh_ip_wizard ;;
-      11) central_management_menu ;;
-      12) singbox_management_menu ;;
+      10) central_management_menu ;;
+      11) singbox_management_menu ;;
       0) exit 0 ;;
       *) warn "输入错误。" ;;
     esac
@@ -5496,7 +5731,7 @@ install_wizard() {
   need_root
 
   echo -e "${C_BOLD}==============================${C_RESET}"
-  echo -e "${C_BOLD} ysq sing-box 一键安装脚本  v${YSQ_VERSION}${C_RESET}"
+  echo -e "${C_BOLD} sing-box 一键安装脚本  v${VERSION}${C_RESET}"
   echo -e "${C_BOLD}==============================${C_RESET}"
   echo
 
@@ -5567,12 +5802,12 @@ install_failover_bundle() {
   wd="$(new_work_dir)" || return 1
   mkdir -p "$(dirname "$FAILOVER_STATUS_FILE")" || return 1
   chmod 700 "$(dirname "$FAILOVER_STATUS_FILE")" || return 1
-  rm -f "${YSQ_TEST_ROOT}/usr/local/libexec/ysq-failover.py"
+  rm -f "${TEST_ROOT}/usr/local/libexec/ysq-failover.py"
   case "$SERVICE_MANAGER" in
     systemd)
       cat > "$wd/unit" <<EOF
 [Unit]
-Description=YSQ preferred landing failover monitor
+Description=sing-box preferred landing failover monitor
 After=network-online.target sing-box.service
 Wants=network-online.target
 [Service]
@@ -5596,7 +5831,7 @@ EOF
     openrc)
       cat > "$wd/unit" <<EOF
 #!/sbin/openrc-run
-description="YSQ preferred landing failover monitor"
+description="sing-box preferred landing failover monitor"
 command="${SINGBOX_PLUS_BIN}"
 command_args="failover --config ${CONFIG_FILE} --status ${FAILOVER_STATUS_FILE}"
 command_background="yes"
@@ -5688,7 +5923,7 @@ config_lock_package() {
 
 ensure_config_lock_tool() {
   if ! command -v flock >/dev/null 2>&1; then
-    [ -z "$YSQ_TEST_ROOT" ] || { err "隔离测试需要 flock。"; return 1; }
+    [ -z "$TEST_ROOT" ] || { err "隔离测试需要 flock。"; return 1; }
     need_root
     local package
     package="$(config_lock_package)"
@@ -5702,18 +5937,18 @@ ensure_config_lock_tool() {
 }
 
 acquire_config_lock() {
-  local inherited="${YSQ_CONFIG_LOCK_FD:-}" timeout="${YSQ_LOCK_TIMEOUT:-30}"
+  local inherited="${CONFIG_LOCK_FD:-${YSQ_CONFIG_LOCK_FD:-}}" inherited_path="${CONFIG_LOCK_PATH:-${YSQ_CONFIG_LOCK_PATH:-}}" timeout="${LOCK_TIMEOUT:-${YSQ_LOCK_TIMEOUT:-30}}"
   local ticks=0 max_ticks message rc inherited_fd=false
   # BusyBox flock lacks -w. Use the common -n operation, preserving a bounded
   # wait instead of confusing an unsupported option with lock contention.
-  case "$timeout" in ''|*[!0-9]*) err "YSQ_LOCK_TIMEOUT 必须为 0-86400 的整数秒数。"; return 1 ;; esac
+  case "$timeout" in ''|*[!0-9]*) err "LOCK_TIMEOUT 必须为 0-86400 的整数秒数。"; return 1 ;; esac
   if [ "${#timeout}" -gt 5 ] || [ "$((10#$timeout))" -gt 86400 ]; then
-    err "YSQ_LOCK_TIMEOUT 必须为 0-86400 的整数秒数。"
+    err "LOCK_TIMEOUT 必须为 0-86400 的整数秒数。"
     return 1
   fi
   max_ticks=$((10#$timeout * 5))
   ensure_config_lock_tool || return 1
-  if [ "$inherited" = 9 ] && [ "${YSQ_CONFIG_LOCK_PATH:-}" = "$CONFIG_LOCK_FILE" ] \
+  if [ "$inherited" = 9 ] && [ "$inherited_path" = "$CONFIG_LOCK_FILE" ] \
       && ( : >&9 ) 2>/dev/null; then
     inherited_fd=true
   fi
@@ -5724,8 +5959,8 @@ acquire_config_lock() {
   fi
   while true; do
     if message="$(LC_ALL=C flock -n 9 2>&1)"; then
-      export YSQ_CONFIG_LOCK_FD=9
-      export YSQ_CONFIG_LOCK_PATH="$CONFIG_LOCK_FILE"
+      export CONFIG_LOCK_FD=9
+      export CONFIG_LOCK_PATH="$CONFIG_LOCK_FILE"
       return 0
     else
       rc=$?
@@ -5749,8 +5984,8 @@ acquire_config_lock() {
 
 release_config_lock() {
   exec 9>&- 2>/dev/null || true
-  unset YSQ_CONFIG_LOCK_FD YSQ_CONFIG_LOCK_PATH
-  YSQ_ACTION_WRITE_LOCKED=0
+  unset CONFIG_LOCK_FD CONFIG_LOCK_PATH YSQ_CONFIG_LOCK_FD YSQ_CONFIG_LOCK_PATH
+  ACTION_WRITE_LOCKED=0
 }
 
 agent_binding_present() {
@@ -5772,7 +6007,7 @@ require_local_user_management() {
 }
 
 flush_agent_traffic() {
-  [ "${YSQ_SKIP_AGENT_FLUSH:-0}" != "1" ] || return 0
+  [ "${SKIP_AGENT_FLUSH:-${YSQ_SKIP_AGENT_FLUSH:-0}}" != "1" ] || return 0
   [ -s "$AGENT_CONFIG_FILE" ] && [ -x "$SINGBOX_PLUS_BIN" ] || return 0
   if ! "$SINGBOX_PLUS_BIN" agent --config "$AGENT_CONFIG_FILE" --timeout 8s sample-once 9>&- >/dev/null 2>&1; then
     warn "停止前流量采样未成功，继续服务操作；最后一个采样间隔可能存在统计缺口。"
@@ -5787,7 +6022,7 @@ install_agent_service() {
     systemd)
       cat > "$wd/agent-unit" <<EOF
 [Unit]
-Description=YSQ HTTPS center agent
+Description=sing-box HTTPS center agent
 After=network-online.target sing-box.service
 Wants=network-online.target
 
@@ -5813,7 +6048,7 @@ EOF
     openrc)
       cat > "$wd/agent-unit" <<EOF
 #!/sbin/openrc-run
-description="YSQ HTTPS center agent"
+description="sing-box HTTPS center agent"
 command="${SINGBOX_PLUS_BIN}"
 command_args="agent --config ${AGENT_CONFIG_FILE} run"
 command_background="yes"
@@ -5836,8 +6071,8 @@ EOF
   rm -rf "$wd"
 }
 
-YSQ_LEGACY_AGENT_FLUSHED="${YSQ_LEGACY_AGENT_FLUSHED:-0}"
-YSQ_LEGACY_AGENT_SYNC_OK="${YSQ_LEGACY_AGENT_SYNC_OK:-0}"
+LEGACY_AGENT_FLUSHED="${LEGACY_AGENT_FLUSHED:-${YSQ_LEGACY_AGENT_FLUSHED:-0}}"
+LEGACY_AGENT_SYNC_OK="${LEGACY_AGENT_SYNC_OK:-${YSQ_LEGACY_AGENT_SYNC_OK:-0}}"
 
 config_lock_currently_held() {
   [ -f "$CONFIG_LOCK_FILE" ] || return 1
@@ -5849,12 +6084,12 @@ config_lock_currently_held() {
 }
 
 flush_legacy_agent_if_needed() {
-  local legacy_agent="${YSQ_TEST_ROOT}/usr/local/libexec/ysq-agent.py"
+  local legacy_agent="${TEST_ROOT}/usr/local/libexec/ysq-agent.py"
   local sync_rc=0
-  [ "$YSQ_LEGACY_AGENT_FLUSHED" != "1" ] || return 0
+  [ "$LEGACY_AGENT_FLUSHED" != "1" ] || return 0
   [ -f "$legacy_agent" ] && command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 \
     && [ -s "$AGENT_CONFIG_FILE" ] && agent_binding_present || return 0
-  if [ "${YSQ_CONFIG_LOCK_FD:-}" = "9" ] || config_lock_currently_held; then
+  if [ "${CONFIG_LOCK_FD:-${YSQ_CONFIG_LOCK_FD:-}}" = "9" ] || config_lock_currently_held; then
     warn "当前已有进程持有配置锁，已跳过旧版 Python Agent 切换前同步以避免死锁。"
     warn "旧版脚本 ${legacy_agent} 与 SQLite 数据库（${AGENT_DATA_DIR}）已保留；升级结束后可执行以下命令补报并清理："
     warn "  python3 ${legacy_agent} --config ${AGENT_CONFIG_FILE} sync-once && rm -f ${legacy_agent}"
@@ -5867,15 +6102,15 @@ flush_legacy_agent_if_needed() {
   else
     python3 "$legacy_agent" --config "$AGENT_CONFIG_FILE" sync-once 9>&- >/dev/null 2>&1 || sync_rc=$?
   fi
-  YSQ_LEGACY_AGENT_FLUSHED=1
-  export YSQ_LEGACY_AGENT_FLUSHED
+  LEGACY_AGENT_FLUSHED=1
+  export LEGACY_AGENT_FLUSHED
   if [ "$sync_rc" -eq 0 ]; then
-    YSQ_LEGACY_AGENT_SYNC_OK=1
-    export YSQ_LEGACY_AGENT_SYNC_OK
+    LEGACY_AGENT_SYNC_OK=1
+    export LEGACY_AGENT_SYNC_OK
     ok "旧版 Python Agent 切换前流量同步完成。"
   else
-    YSQ_LEGACY_AGENT_SYNC_OK=0
-    export YSQ_LEGACY_AGENT_SYNC_OK
+    LEGACY_AGENT_SYNC_OK=0
+    export LEGACY_AGENT_SYNC_OK
     warn "旧版 Python Agent 切换前流量同步失败（退出码 ${sync_rc}）；已保留 ${legacy_agent} 与 ${AGENT_DATA_DIR} 中的旧版 SQLite 数据库。"
     warn "待中控恢复连通后，可手动执行以下命令补报并清理："
     warn "  python3 ${legacy_agent} --config ${AGENT_CONFIG_FILE} sync-once && rm -f ${legacy_agent}"
@@ -5884,7 +6119,7 @@ flush_legacy_agent_if_needed() {
 }
 
 install_agent_bundle() {
-  local legacy_agent="${YSQ_TEST_ROOT}/usr/local/libexec/ysq-agent.py"
+  local legacy_agent="${TEST_ROOT}/usr/local/libexec/ysq-agent.py"
   local had_bound_legacy=0
   ensure_singbox_plus || return 1
   mkdir -p "$(dirname "$AGENT_CONFIG_FILE")" "$AGENT_DATA_DIR"
@@ -5894,7 +6129,7 @@ install_agent_bundle() {
   fi
   if [ "$had_bound_legacy" -eq 1 ]; then
     flush_legacy_agent_if_needed
-    if [ "$YSQ_LEGACY_AGENT_SYNC_OK" = "1" ]; then
+    if [ "$LEGACY_AGENT_SYNC_OK" = "1" ]; then
       rm -f "$legacy_agent"
     else
       warn "由于旧版 Python Agent 最后一次流量同步未确认成功，已保留 ${legacy_agent} 以便后续补报。"
@@ -6272,7 +6507,7 @@ agent_detach_action() {
 # -------------------------
 main() {
   detect_runtime
-  if [ -n "$YSQ_TEST_ROOT" ]; then
+  if [ -n "$TEST_ROOT" ]; then
     case "$ACTION" in
       agent-inventory|agent-apply|agent-detach) ;;
       *) err "隔离测试模式只允许 agent-* helper；通过 source-only 测试其他纯函数。"; return 2 ;;
@@ -6314,7 +6549,7 @@ main() {
 # ENTRY_POINT
 # curl ... | bash 时 stdin 是脚本内容本身，read 会把脚本剩余部分当输入吞掉。
 # 只对 main 这一条命令把标准输入重定向到终端（脚本源码仍从原管道读取，已经读完，不受影响）。
-if [ "${YSQ_SOURCE_ONLY:-0}" = "1" ]; then
+if [ "${SOURCE_ONLY:-${YSQ_SOURCE_ONLY:-0}}" = "1" ]; then
   # Explicit import for isolated tests; no main, package, service or network operations.
   :
 elif [[ "$ACTION" == agent-* ]]; then

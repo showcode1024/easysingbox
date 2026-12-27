@@ -7,10 +7,10 @@ trap 'rm -rf -- "$test_root"' EXIT
 
 # Source in a subshell so the installer's EXIT trap also runs.
 (
-  YSQ_TEST_ROOT="$test_root"
-  YSQ_SOURCE_ONLY=1
+  TEST_ROOT="$test_root"
+  SOURCE_ONLY=1
   source ./install-singbox-ysq.sh
-  YSQ_ACTION_WRITE_LOCKED=1
+  ACTION_WRITE_LOCKED=1
   check_config_file() { jq -e . "$1" >/dev/null; }
   mkdir -p "$CONFIG_DIR"
   cat > "$STATE_FILE" <<'JSON'
@@ -30,10 +30,10 @@ JSON
   render_config
   # sing-box check accepts a detour to a bare direct outbound, but startup fails.
   jq -e '
-    (.route.rule_set | map(.tag) | sort) == ["custom", "ysq-geoip-cn"] and
+    (.route.rule_set | map(.tag) | sort) == ["custom", "geoip-cn"] and
     all(.route.rule_set[]; .http_client.engine == "go" and .http_client.detour == null) and
     any(.route.rule_set[]; .tag == "custom" and .update_interval == "6h") and
-    (.route.rules[0] | .inbound == ["filtered"] and .rule_set == ["ysq-geoip-cn"]
+    (.route.rules[0] | .inbound == ["filtered"] and .rule_set == ["geoip-cn"]
       and .rule_set_ip_cidr_match_source == true and .action == "reject")
   ' "$CONFIG_FILE"
 
