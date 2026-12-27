@@ -29,7 +29,7 @@ set -euo pipefail
 #   - 统一由 singbox-plus wrap 托管日志输出与不可变分片轮转（4 MiB × 保留 2 个历史分片），无需定时裁剪
 # ============================================================
 
-YSQ_VERSION="2026.12.27"
+YSQ_VERSION="2026.12.28"
 INSTALLER_NAME="install-singbox-ysq.sh"
 DEFAULT_SCRIPT_URL="https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox-ysq.sh"
 
@@ -2378,9 +2378,9 @@ create_state_file() {
   else
     step "选择 IP 版本"
     echo "请选择用于节点分享的公网 IP 版本："
-    echo "1) IPv4 (默认)"
+    echo "1) IPv4"
     echo "2) IPv6"
-    read_line "请输入 1 或 2: " ipv_choice
+    read_line "请输入 1 或 2 [默认 1]: " ipv_choice
     case "$ipv_choice" in
       1|"")
         ip_version="ipv4"
@@ -2517,7 +2517,7 @@ collect_landing_config() {
     shadowsocks) choice=4 ;;
     *) choice=1 ;;
   esac
-  echo "1) VLESS Reality (TCP)  2) TUIC v5 (QUIC/UDP)  3) SOCKS5  4) Shadowsocks" >&2
+  echo "1) VLESS Reality  2) TUIC v5  3) SOCKS5  4) Shadowsocks" >&2
   read_line "落地协议 [默认 ${choice}]: " type
   type="${type:-$choice}"
   case "$type" in
@@ -2534,7 +2534,7 @@ collect_landing_config() {
     shadowsocks) default_port=8388 ;;
     *) default_port=443 ;;
   esac
-  port="$(ask_port "落地远端端口 (1-65535)" "$(printf '%s' "$previous" | jq -r --argjson dp "$default_port" '.port // $dp')")"
+  port="$(ask_port "落地远端端口" "$(printf '%s' "$previous" | jq -r --argjson dp "$default_port" '.port // $dp')")"
   if [ "$type" = "vless" ]; then
     user="$(ask_landing_secret "落地 VLESS UUID" "$(jq -r --argjson previous "$previous" '$previous.uuid // .uuid' "$STATE_FILE")")"
     [ -n "$user" ] || return 1
@@ -2551,13 +2551,13 @@ collect_landing_config() {
     [ -n "$password" ] || return 1
     sni="$(ask_text_default "落地 TUIC SNI" "$(printf '%s' "$previous" | jq -r --arg server "$server" '.sni // $server')")"
     if [ "$(printf '%s' "$previous" | jq -r '.insecure // false')" = true ]; then choice=2; else choice=1; fi
-    echo "1) 校验证书  2) 跳过校验（自签证书）" >&2
+    echo "1) 校验证书  2) 跳过校验" >&2
     read_line "TLS 证书验证 [默认 ${choice}]: " insecure
     insecure="${insecure:-$choice}"
     case "$insecure" in 1) insecure=false ;; 2) insecure=true ;; *) err "证书验证选项无效。"; return 1 ;; esac
     cc="$(ask_text_default "拥塞控制 bbr / cubic / new_reno" "$(printf '%s' "$previous" | jq -r '.congestion_control // "bbr"')")"
     mode="$(ask_text_default "UDP 转发 native / quic / stream" "$(printf '%s' "$previous" | jq -r 'if .udp_over_stream == true then "stream" else (.udp_relay_mode // "native") end')")"
-    alpn="$(ask_text_default "ALPN（多个用逗号分隔）" "$(printf '%s' "$previous" | jq -r '(.alpn // ["h3"]) | join(",")')")"
+    alpn="$(ask_text_default "ALPN" "$(printf '%s' "$previous" | jq -r '(.alpn // ["h3"]) | join(",")')")"
     json="$(jq -nc --arg type "$type" --arg server "$server" --argjson port "$port" --arg uuid "$user" --arg password "$password" --arg sni "$sni" --argjson insecure "$insecure" --arg congestion_control "$cc" --arg mode "$mode" --arg alpn "$alpn" '{type:$type,server:$server,port:$port,uuid:$uuid,password:$password,sni:$sni,insecure:$insecure,congestion_control:$congestion_control,alpn:($alpn|split(","))} + (if $mode=="stream" then {udp_over_stream:true} else {udp_relay_mode:$mode,udp_over_stream:false} end)')"
   elif [ "$type" = "socks" ]; then
     if [ -n "$(printf '%s' "$previous" | jq -r '.username // empty')" ]; then choice=2; else choice=1; fi
@@ -2637,7 +2637,7 @@ list_landings_table() {
   if [ "$(landing_count)" -eq 0 ]; then warn "当前无任何落地节点。"; return 1; fi
   jq -r "$JQ_TABLE_LIB$JQ_NODE_LIB"'
     . as $s |
-    ["序号", "落地节点 (国家：ip)", "协议", "端口", "被引用", "参数 / SNI"] as $headers |
+    ["序号", "落地节点", "协议", "端口", "被引用", "参数 / SNI"] as $headers |
     [4, 28, 11, 6, 6, 16] as $mins |
     [.landings | to_entries[] | .value as $l | ($l.type // "vless") as $t |
       [((.key+1)|tostring),($l.display // "-"),
@@ -2687,7 +2687,7 @@ edit_landing() {
 
 modify_landing_wizard() {
   need_state
-  step "修改落地节点信息"
+  step "修改落地节点"
 
   local count pick
 
@@ -2699,7 +2699,7 @@ modify_landing_wizard() {
 
   list_landings_table || true
   echo
-  read_line "请输入要修改的落地节点序号 (输入 0 返回): " pick
+  read_line "请输入要修改的落地节点序号，0 返回: " pick
   pick="$(trim "$pick")"
   if [ -z "$pick" ] || [ "$pick" = "0" ]; then return "$CANCEL_RC"; fi
 
@@ -2725,7 +2725,7 @@ delete_landing_wizard() {
 
   list_landings_table || true
   echo
-  read_line "请输入要删除的落地节点序号 (输入 0 返回): " pick
+  read_line "请输入要删除的落地节点序号，0 返回: " pick
   pick="$(trim "$pick")"
   if [ -z "$pick" ] || [ "$pick" = "0" ]; then return "$CANCEL_RC"; fi
 
@@ -2763,13 +2763,12 @@ landing_pool_menu() {
 
   while true; do
     step "落地节点池管理"
-    info "落地的增删改只在这里进行；节点只通过 ID 引用落地（添加 / 修改节点时选择即可）。"
     list_landings_table || true
     echo
     echo "1) 添加落地节点"
-    echo "2) 修改落地节点信息 (IP / 端口 / 密钥等)"
+    echo "2) 修改落地节点"
     echo "3) 删除落地节点"
-    echo "0) 返回主菜单"
+    echo "0) 返回"
     read_line "请输入选项: " lchoice
     case "$lchoice" in
       1) act add_landing_wizard ;;
@@ -2797,7 +2796,7 @@ select_landing() {
 
   while true; do
     echo
-    echo "请选择落地节点（落地的增删改请到「落地节点池管理」）："
+    echo "请选择落地节点："
     list_landings_table || true
     echo "  0) 取消"
     read_line "请输入序号: " pick
@@ -2825,7 +2824,7 @@ select_backup_landing() {
   SEL_BACKUP_LANDING_ID=""
   count="$(landing_count)"
   echo
-  echo "备用落地 (主落地故障后切换，恢复后自动回切)："
+  echo "请选择备用落地："
   list_landings_table || true
   read_line "选择备用落地序号，0 表示不启用 [默认 0]: " pick
   pick="$(trim "$pick")"
@@ -2848,7 +2847,7 @@ valid_ss2022_pass() {
 ask_ss2022_pass() {
   local current="${1:-}" p=""
   while true; do
-    read_line "输入 SS-2022 密钥（16 字节标准 Base64，留空自动随机生成）${current:+ [当前 ${current}]}: " p
+    read_line "输入 SS-2022 密钥，留空随机生成${current:+ [当前 ${current}]}: " p
     p="$(trim "$p")"
     if [ -z "$p" ]; then
       openssl rand -base64 16
@@ -2876,7 +2875,7 @@ valid_snell_psk() {
 ask_snell_psk() {
   local current="${1:-}" p=""
   while true; do
-    read_line "输入 Snell v${SNELL_VERSION} PSK（12-255 字节，留空自动随机生成）${current:+ [当前 ${current}]}: " p
+    read_line "输入 Snell v${SNELL_VERSION} PSK，留空随机生成${current:+ [当前 ${current}]}: " p
     p="$(trim "$p")"
     if [ -z "$p" ]; then
       openssl rand -hex 16
@@ -2950,10 +2949,10 @@ add_node_wizard() {
 
   local choice port outbound_choice type_base landing_id="" backup_landing_id="" node_psk=""
 
-  echo "1) 添加 VLESS 节点 (TCP)"
-  echo "2) 添加 TUIC v5 节点 (UDP)"
-  echo "3) 添加 Shadowsocks 2022 节点 (TCP+UDP，单用户 myself)"
-  echo "4) 添加 Snell v${SNELL_VERSION} 节点 (TCP，单用户 myself)"
+  echo "1) VLESS"
+  echo "2) TUIC v5"
+  echo "3) Shadowsocks 2022"
+  echo "4) Snell v${SNELL_VERSION}"
   echo "0) 返回"
   read_line "请选择: " choice
   case "$choice" in
@@ -2969,7 +2968,7 @@ add_node_wizard() {
   echo
   echo "请选择出站方式："
   echo "1) 直出"
-  echo "2) 落地中转 (从「落地节点池」里选择已有落地)"
+  echo "2) 落地中转"
   read_line "请输入 1 或 2 [默认 1]: " outbound_choice
   outbound_choice="${outbound_choice:-1}"
 
@@ -2986,11 +2985,11 @@ add_node_wizard() {
   esac
 
   case "$type_base" in
-    vless)  port="$(ask_node_port "请输入 VLESS TCP 端口" "$VLESS_DIRECT_PORT")" ;;
-    tuic)   port="$(ask_node_port "请输入 TUIC UDP 端口" "$TUIC_DIRECT_PORT")" ;;
-    ss2022) port="$(ask_node_port "请输入 SS-2022 TCP+UDP 端口" "$SS2022_DIRECT_PORT")" ;;
+    vless)  port="$(ask_node_port "请输入 VLESS 端口" "$VLESS_DIRECT_PORT")" ;;
+    tuic)   port="$(ask_node_port "请输入 TUIC 端口" "$TUIC_DIRECT_PORT")" ;;
+    ss2022) port="$(ask_node_port "请输入 SS-2022 端口" "$SS2022_DIRECT_PORT")" ;;
     snell)
-      port="$(ask_node_port "请输入 Snell v${SNELL_VERSION} TCP 端口" "$SNELL_DIRECT_PORT")"
+      port="$(ask_node_port "请输入 Snell v${SNELL_VERSION} 端口" "$SNELL_DIRECT_PORT")"
       node_psk="$(ask_snell_psk)"
       ;;
   esac
@@ -3025,10 +3024,10 @@ delete_node_wizard() {
     return "$CANCEL_RC"
   fi
 
-  step "删除节点 (支持批量)"
+  step "删除节点"
   list_nodes_table
   echo
-  read_line "请输入要删除的节点序号 (多个用空格隔开，如 1 2)，输入 0 返回: " indices
+  read_line "请输入要删除的节点序号，多个用空格隔开，0 返回: " indices
   indices="$(split_input "$indices")"
 
   local -a idx_items=()
@@ -3081,10 +3080,10 @@ modify_node_wizard() {
     return "$CANCEL_RC"
   fi
 
-  step "修改节点 (端口 / SNI / 密钥 / 出口落地 / 禁CN)"
+  step "修改节点"
   list_nodes_table
   echo
-  read_line "请输入要修改的节点序号，输入 0 返回: " index
+  read_line "请输入要修改的节点序号，0 返回: " index
   index="$(trim "$index")"
 
   if [ -z "$index" ] || [ "$index" = "0" ]; then return "$CANCEL_RC"; fi
@@ -3120,7 +3119,7 @@ modify_node_wizard() {
   echo "端口: ${old_port}"
   if [[ "$type" == ss2022* ]]; then
     echo "加密: ${SS2022_METHOD}"
-    echo "禁CN: $([ "$block_cn" = "true" ] && echo "已开启（路由层拒绝 CN 源 IP 连接）" || echo "已关闭")"
+    echo "禁CN: $([ "$block_cn" = "true" ] && echo "已开启" || echo "已关闭")"
   elif [[ "$type" == snell* ]]; then
     echo "版本: Snell v${SNELL_VERSION} (mode: ${SNELL_MODE})"
     echo "PSK:  ${node_psk}"
@@ -3141,22 +3140,22 @@ modify_node_wizard() {
   echo "请选择要修改的内容："
   echo "1) 修改端口"
   if [[ "$type" == ss2022* ]]; then
-    echo "2) 修改 SS-2022 密钥 (所有 SS-2022 节点共用)"
+    echo "2) 修改 SS-2022 密钥"
   elif [[ "$type" == snell* ]]; then
-    echo "2) 修改 Snell v${SNELL_VERSION} PSK (仅影响当前节点)"
+    echo "2) 修改 Snell v${SNELL_VERSION} PSK"
   else
-    echo "2) 修改入站 SNI (同协议所有节点共用)"
+    echo "2) 修改入站 SNI"
   fi
-  echo "3) 修改出口方式 (切换直出 / 更换主落地)"
-  echo "4) 设置 / 取消备用落地 (故障切换、主落地恢复后回切)"
+  echo "3) 修改出口方式"
+  echo "4) 设置 / 取消备用落地"
   if [[ "$type" == ss2022* ]]; then
-    echo "5) 禁 CN 方向（当前：$([ "$block_cn" = "true" ] && echo "已开启" || echo "已关闭")，路由层拒绝 CN 源 IP 连接）"
+    echo "5) 禁 CN 方向 [$([ "$block_cn" = "true" ] && echo "已开启" || echo "已关闭")]"
   fi
   echo "0) 返回"
   read_line "请输入选项: " mod_choice
   case "$mod_choice" in
     1)
-      new_port="$(ask_node_port "请输入新端口 (${protocol^^}，>= ${MIN_NODE_PORT})" "$old_port")"
+      new_port="$(ask_node_port "请输入新端口" "$old_port")"
       if [ "$new_port" = "$old_port" ]; then
         info "端口未改变。"
         return "$CANCEL_RC"
@@ -3210,8 +3209,8 @@ modify_node_wizard() {
       ;;
     3)
       echo "请选择新出站方式："
-      echo "1) 改为直出 (Direct)"
-      echo "2) 改为落地中转 (从「落地节点池」里选择)"
+      echo "1) 改为直出"
+      echo "2) 改为落地中转"
       echo "0) 返回"
       read_line "请输入 1 / 2 / 0: " out_target
       if [ "$out_target" = "1" ]; then
@@ -3337,7 +3336,7 @@ list_users_table() {
 ask_user_name() {
   local old="${1:-}" n=""
   while true; do
-    read_line "用户名（仅英文字母/数字，1-32字符）${old:+ [默认 ${old}]}: " n
+    read_line "用户名${old:+ [默认 ${old}]}: " n
     n="$(trim "$n")"
     n="${n:-$old}"
     # 保留旧名称属于未修改，不强制重命名已有用户。
@@ -3361,7 +3360,7 @@ ask_user_name() {
 ask_user_uuid() {
   local n=""
   while true; do
-    read_line "输入 VLESS / TUIC 共用 UUID（留空自动生成）: " n
+    read_line "UUID，留空自动生成: " n
     n="$(trim "$n")"
     if [ -z "$n" ]; then
       local sb_bin
@@ -3380,7 +3379,7 @@ ask_user_uuid() {
 ask_user_tuic_password() {
   local p=""
   while true; do
-    read_line "输入 TUIC 密码（至少6位，仅字母/数字/_/-，留空自动生成）: " p
+    read_line "TUIC 密码，留空自动生成: " p
     p="$(trim "$p")"
     if [ -z "$p" ]; then
       openssl rand -hex 16
@@ -3397,7 +3396,7 @@ ask_user_tuic_password() {
 add_user_wizard() {
   need_state
   require_local_user_management || return 1
-  step "添加用户（同时开通 VLESS + TUIC）"
+  step "添加用户"
   local name uuid password
   name="$(ask_user_name)"
   uuid="$(ask_user_uuid)"
@@ -3419,17 +3418,17 @@ modify_user_wizard() {
   local count pick idx name uuid pass new choice
   count="$(jq '.users|length' "$STATE_FILE")"
   list_users_table
-  read_line "请输入要修改的用户序号（0 返回）: " pick
+  read_line "请输入要修改的用户序号，0 返回: " pick
   pick="$(trim "$pick")"
   if [ -z "$pick" ] || [ "$pick" = "0" ]; then return "$CANCEL_RC"; fi
   valid_index "$pick" "$count" || { warn "用户序号无效。"; return 1; }
   idx=$((10#$pick - 1))
   IFS=$'\x1f' read -r name uuid pass < <(jq -r --argjson i "$idx" '.users[$i] | [.name,.uuid,.tuic_pass] | join("\u001f")' "$STATE_FILE")
   echo "当前用户: ${name} / UUID: ${uuid}"
-  echo "1) 修改用户名（已有固定统计 ID 的账号保留流量归属）"
-  echo "2) 修改 UUID（VLESS / TUIC 客户端都需更新）"
+  echo "1) 修改用户名"
+  echo "2) 修改 UUID"
   echo "3) 修改 TUIC 密码"
-  echo "4) 同时重置 UUID + TUIC 密码"
+  echo "4) 重置 UUID + TUIC 密码"
   echo "0) 返回"
   read_line "请选择: " choice
   case "$choice" in
@@ -3478,7 +3477,7 @@ delete_user_wizard() {
     return "$CANCEL_RC"
   fi
   list_users_table
-  read_line "请输入要删除的用户序号（0 返回）: " pick
+  read_line "请输入要删除的用户序号，0 返回: " pick
   pick="$(trim "$pick")"
   if [ -z "$pick" ] || [ "$pick" = "0" ]; then return "$CANCEL_RC"; fi
   valid_index "$pick" "$count" || { warn "用户序号无效。"; return 1; }
@@ -3506,9 +3505,9 @@ user_management_menu() {
     list_users_table
     echo
     echo "1) 添加用户"
-    echo "2) 修改用户（名称 / UUID / TUIC 密码）"
+    echo "2) 修改用户"
     echo "3) 删除用户"
-    echo "0) 返回主菜单"
+    echo "0) 返回"
     read_line "请选择: " choice
     case "$choice" in
       1) act add_user_wizard ;;
@@ -3526,7 +3525,7 @@ user_management_menu() {
 # -------------------------
 show_traffic_stats() {
   need_state
-  step "流量统计（V2Ray API ${V2RAY_API_PORT}）"
+  step "流量统计"
   if ! is_singbox_running; then
     warn "sing-box 没有运行，无法获取流量。"
     return 1
@@ -3603,7 +3602,7 @@ direct_add() {
   local raw_input item domain domains_json
   local -a new_domains=()
 
-  read_line "请输入要直连的域名 (多个用空格或逗号隔开，输入 0 返回): " raw_input
+  read_line "请输入要直连的域名，多个用空格或逗号，0 返回: " raw_input
   raw_input="$(split_input "$raw_input")"
   local -a raw_items=()
   if [ -z "$raw_input" ] || [ "$raw_input" = "0" ]; then return "$CANCEL_RC"; fi
@@ -3652,7 +3651,7 @@ direct_remove() {
     return "$CANCEL_RC"
   fi
 
-  read_line "请输入要解除直连的序号 (多个用空格或逗号隔开，输入 all 清空全部，输入 0 取消): " raw_indices
+  read_line "请输入要解除直连的序号，all 清空，0 取消: " raw_indices
   raw_indices="$(split_input "$raw_indices")"
   if [ -z "$raw_indices" ] || [ "$raw_indices" = "0" ]; then return "$CANCEL_RC"; fi
 
@@ -3695,7 +3694,7 @@ block_add() {
   local raw_input item domain domains_json
   local -a new_domains=()
 
-  read_line "请输入要屏蔽的域名 (多个用空格或逗号隔开，输入 0 返回): " raw_input
+  read_line "请输入要屏蔽的域名，多个用空格或逗号，0 返回: " raw_input
   raw_input="$(split_input "$raw_input")"
   local -a raw_items=()
   if [ -z "$raw_input" ] || [ "$raw_input" = "0" ]; then return "$CANCEL_RC"; fi
@@ -3744,7 +3743,7 @@ block_remove() {
     return "$CANCEL_RC"
   fi
 
-  read_line "请输入要解除屏蔽的序号 (多个用空格或逗号隔开，输入 all 清空全部，输入 0 取消): " raw_indices
+  read_line "请输入要解除屏蔽的序号，all 清空，0 取消: " raw_indices
   raw_indices="$(split_input "$raw_indices")"
   if [ -z "$raw_indices" ] || [ "$raw_indices" = "0" ]; then return "$CANCEL_RC"; fi
 
@@ -3798,7 +3797,7 @@ routing_menu() {
     echo "2) 删除屏蔽域名"
     echo "3) 添加直连域名"
     echo "4) 删除直连域名"
-    echo "5) 添加 Rule Set (sing-box JSON / SRS)"
+    echo "5) 添加 Rule Set"
     echo "6) 删除 Rule Set"
     echo "0) 返回"
     info "优先级：屏蔽 > 直连 > 节点原出口；直连使用此 VPS 的公网出口。"
@@ -3819,7 +3818,7 @@ routing_menu() {
 rule_set_add() {
   need_state
   local tag url choice action format interval
-  read_line "规则集名称 (字母开头，字母数字 / - / _，0 返回): " tag
+  read_line "规则集名称，0 返回: " tag
   tag="$(trim "$tag")"
   [ -n "$tag" ] && [ "$tag" != "0" ] || return "$CANCEL_RC"
   [[ "$tag" =~ ^[a-zA-Z][a-zA-Z0-9_-]{0,63}$ ]] || { err "规则集名称格式错误。"; return 1; }
@@ -3827,7 +3826,7 @@ rule_set_add() {
   if jq -e --arg t "$tag" '.routing_rule_sets[]? | select(.tag==$t)' "$STATE_FILE" >/dev/null; then
     warn "此名称已存在，请删除原规则集后重新添加。"; return "$CANCEL_RC"
   fi
-  read_line "sing-box 规则集下载链接 (https://): " url
+  read_line "规则集 HTTPS 链接: " url
   url="$(trim "$url")"
   [[ "$url" =~ ^https://[^[:space:]]+$ ]] || { err "请输入 HTTPS 下载链接。"; return 1; }
   echo "1) 直连  2) 屏蔽"
@@ -3851,7 +3850,7 @@ rule_set_remove() {
   count="$(jq '(.routing_rule_sets//[])|length' "$STATE_FILE")"
   [ "$count" -gt 0 ] || { warn "暂无 Rule Set。"; return "$CANCEL_RC"; }
   jq -r '.routing_rule_sets|to_entries[]|"\(.key+1)) \(.value.tag) [\(.value.action)]"' "$STATE_FILE"
-  read_line "删除序号 (0 返回): " pick
+  read_line "删除序号，0 返回: " pick
   [ "$pick" != "0" ] || return "$CANCEL_RC"
   valid_index "$pick" "$count" || { err "序号无效。"; return 1; }
   idx=$((10#$pick - 1))
@@ -4859,24 +4858,33 @@ list_nodes_table() {
   fi
 
   jq -r "$JQ_TABLE_LIB$JQ_NODE_LIB"'
+    def landing_exit($s; $id):
+      ([$s.landings[]? | select(.id == $id)][0]) as $l |
+      if $l == null then "(落地已丢失)"
+      else
+        ($l.display // "" | tostring) as $d |
+        ($l.server // "" | tostring) as $srv |
+        if $d != "" and ($srv == "" or ($d | contains($srv))) then $d
+        elif $d != "" then ($d + "：" + $srv)
+        elif $srv != "" then $srv
+        else "(落地已丢失)" end
+      end;
     . as $s |
-    ["序号", "节点名", "协议", "端口", "类型", "主落地", "备用落地"] as $headers |
-    [4, 28, 7, 6, 22, 20, 20] as $mins |
+    ["序号", "节点名", "端口", "出口"] as $headers |
+    [4, 24, 6, 12] as $mins |
     [
       .nodes | to_entries[] | .value as $n |
       ($n.outbound_type // "direct") as $out |
       [
         ((.key + 1) | tostring),
-        ($n.name // "-"),
-        (($n.protocol // (if $n.type | startswith("tuic") then "udp" elif $n.type | startswith("ss2022") then "tcp+udp" else "tcp" end)) | ascii_upcase),
+        (($n.name // "-") + (if ($n.type | startswith("ss2022")) and ($n.block_cn == true) then " [禁CN]" else "" end)),
         ($n.port | tostring),
-        node_type_name_for($s; $n),
         (if $out == "landing" then
-          ((first($s.landings[]? | select(.id == ($n.landing_id // ""))) | .display) // "(落地已丢失)")
-        else "-" end),
-        (if $out == "landing" and (($n.backup_landing_id//"")!="") then
-          ((first($s.landings[]? | select(.id == $n.backup_landing_id)) | .display) // "(落地已丢失)")
-        else "-" end)
+          landing_exit($s; ($n.landing_id // ""))
+          + (if ($n.backup_landing_id // "") != "" then
+              " / 备 " + landing_exit($s; $n.backup_landing_id)
+            else "" end)
+        else "直出" end)
       ]
     ] as $rows |
     table($headers; $mins; $rows)
@@ -4914,7 +4922,7 @@ select_export_user() {
   for i in "${!export_users[@]}"; do
     echo "  $((i + 1))) ${export_users[$i]}"
   done
-  read_line "输入用户序号（0 返回）: " pick
+  read_line "输入用户序号，0 返回: " pick
   pick="$(trim "$pick")"
   if [ -z "$pick" ] || [ "$pick" = "0" ]; then return "$CANCEL_RC"; fi
   if ! valid_index "$pick" "$count"; then
@@ -5176,7 +5184,7 @@ uninstall_all() {
   local mode
 
   echo "1) 彻底删除"
-  echo "2) 保留节点数据 / 中控身份 / 流量账本"
+  echo "2) 仅卸载程序，保留数据"
   echo "0) 取消"
   read_line "请选择: " mode
 
@@ -5215,7 +5223,7 @@ script_version_of() {
 upgrade_action() {
   need_root
   need_state
-  step "升级：应用新版脚本（保留全部节点数据）"
+  step "升级面板"
 
   ensure_state_defaults || die "状态文件规范化失败，请检查 ${STATE_FILE}。"
   install_deps
@@ -5363,6 +5371,34 @@ act() {
   return 0
 }
 
+singbox_management_menu() {
+  local choice
+  while true; do
+    step "sing-box 管理"
+    print_status_bar
+    print_listen_summary
+    echo "状态文件: ${STATE_FILE}"
+    echo "配置文件: ${CONFIG_FILE}"
+    echo
+    echo "1) 查看 sing-box 日志"
+    echo "2) 重启 sing-box"
+    echo "3) 更新 sing-box 内核"
+    echo "4) 更新面板"
+    echo "5) 删除 sing-box"
+    echo "0) 返回"
+    read_line "请输入选项: " choice
+    case "$choice" in
+      1) act show_logs ;;
+      2) act restart_wizard ;;
+      3) act update_core_wizard ;;
+      4) act update_panel_wizard ;;
+      5) act uninstall_all ;;
+      0) return 0 ;;
+      *) warn "输入错误。" ;;
+    esac
+  done
+}
+
 panel_menu() {
   need_root
   need_state
@@ -5377,49 +5413,33 @@ panel_menu() {
     echo -e "${C_BOLD}==============================${C_RESET}"
     print_status_bar
     print_listen_summary
-    echo "状态文件: ${STATE_FILE}"
-    echo "配置文件: ${CONFIG_FILE}"
     echo
 
     list_nodes_table || true
     echo
 
-    echo "1)  查看节点直链"
-    echo "2)  查看 Clash YAML"
-    echo "3)  查看 sing-box 日志"
-    echo "4)  添加节点"
-    echo "5)  删除节点"
-    echo "6)  修改节点"
-    echo "7)  落地节点池管理"
-    echo "8)  用户管理"
-    echo "9)  流量统计"
-    echo "10) 分流管理"
-    echo "11) 更新 sing-box 内核"
-    echo "12) 重启 sing-box"
-    echo "13) 刷新公网 IP"
-    echo "14) 更新面板"
-    echo "15) 中控连接管理"
-    echo "16) 删除 sing-box"
+    echo "1)  查看节点直链        7)  用户管理"
+    echo "2)  查看 Clash YAML     8)  流量统计"
+    echo "3)  添加节点            9)  分流管理"
+    echo "4)  删除节点            10) 刷新公网 IP"
+    echo "5)  修改节点            11) 中控连接管理"
+    echo "6)  落地节点池管理      12) sing-box 管理"
     echo "0)  退出"
     echo "=============================="
     read_line "请输入选项: " choice
     case "$choice" in
       1) act show_info ;;
       2) act show_yaml ;;
-      3) act show_logs ;;
-      4) act add_node_wizard ;;
-      5) act delete_node_wizard ;;
-      6) act modify_node_wizard ;;
-      7) landing_pool_menu ;;
-      8) user_management_menu ;;
-      9) act show_traffic_stats ;;
-      10) block_website_menu ;;
-      11) act update_core_wizard ;;
-      12) act restart_wizard ;;
-      13) act refresh_ip_wizard ;;
-      14) act update_panel_wizard ;;
-      15) central_management_menu ;;
-      16) act uninstall_all ;;
+      3) act add_node_wizard ;;
+      4) act delete_node_wizard ;;
+      5) act modify_node_wizard ;;
+      6) landing_pool_menu ;;
+      7) user_management_menu ;;
+      8) act show_traffic_stats ;;
+      9) block_website_menu ;;
+      10) act refresh_ip_wizard ;;
+      11) central_management_menu ;;
+      12) singbox_management_menu ;;
       0) exit 0 ;;
       *) warn "输入错误。" ;;
     esac
@@ -5521,7 +5541,7 @@ install_wizard() {
   if ! restart_singbox; then
     if [ -f "$prev" ]; then
       mv -f "$prev" "$STATE_FILE"
-      warn "已恢复安装前的状态文件（配置文件请在 ysq 面板里选「重启 → 重新渲染后重启」重新生成）。"
+      warn "已恢复安装前的状态文件（配置文件请在 ysq 面板里选「sing-box 管理 → 重启 sing-box → 重新渲染后重启」重新生成）。"
     fi
     die "sing-box 启动失败，请根据上方日志排查。"
   fi
@@ -6054,18 +6074,18 @@ agent_status_wizard() {
     test) if [ -f "$AGENT_DATA_DIR/test-running" ]; then agent_live=1; fi ;;
   esac
   if [ "$agent_live" -eq 1 ]; then
-    echo "Agent 后台  : ● 正在运行（变更即时通知，流量每约 15 秒同步）"
+    echo "Agent 后台  : ● 运行中"
   else
-    echo "Agent 后台  : ○ 未运行（自动同步已中断）"
+    echo "Agent 后台  : ○ 未运行"
   fi
   now_ts="$(date +%s)"
   if [ "$mode" = active ] && [ "$agent_live" -eq 1 ] \
     && [ -z "$sync_error" ] && [[ "$last_sync" =~ ^[0-9]+$ ]] \
     && [ "$last_sync" -gt 0 ] && [ "$((now_ts - last_sync))" -ge 0 ] \
     && [ "$((now_ts - last_sync))" -lt 120 ]; then
-    echo "中控通信    : ● 正常（近期同步成功）"
+    echo "中控通信    : ● 正常"
   else
-    echo "中控通信    : ○ 未确认连接正常（见最近同步与错误状态）"
+    echo "中控通信    : ○ 异常"
   fi
   if [ "$running" = true ]; then
     echo "sing-box    : ● 正在运行"
@@ -6092,7 +6112,7 @@ agent_detach_wizard() {
     fi
     warn "未找到有效的 Agent 配置或运行组件，但状态文件仍处于中控托管状态。"
     warn "强制本机解绑后将保留当前已启用用户并恢复本机用户编辑；已停用用户不会恢复。"
-    confirm_or_cancel "确认强制本机解绑？输入 y（默认取消）: " n "" || return $?
+    confirm_or_cancel "确认强制本机解绑？输入 y 确认: " n "" || return $?
     agent_service_disable
     agent_detach_action
     if [ -s "$AGENT_CONFIG_FILE" ]; then
@@ -6116,7 +6136,7 @@ agent_detach_wizard() {
     return 0
   fi
   warn "正常解绑未完成。中控离线时可选择强制本机解绑，未确认的流量仍保留在本机账本。"
-  if confirm_or_cancel "强制本机解绑？输入 y（默认取消）: " n ""; then
+  if confirm_or_cancel "强制本机解绑？输入 y 确认: " n ""; then
     if ! "$SINGBOX_PLUS_BIN" agent --config "$AGENT_CONFIG_FILE" detach --force >/dev/null; then
       agent_service_start || true
       return 1
@@ -6134,7 +6154,7 @@ central_management_menu() {
   while true; do
     step "中控连接管理"
     if agent_binding_present; then
-      info "当前状态：已配置中控连接（连接详情见选项 2）"
+      info "当前状态：已连接中控"
     else
       info "当前状态：单机模式"
     fi
