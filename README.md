@@ -31,7 +31,7 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
 
 ### 3. 更新面板与旧版保护
 
-- `sb` → `8) 更新面板` 从 `singbox-plus-v<版本>` Release 下载 `install-singbox.sh` 和 `SHA256SUMS`，校验后安装同版本的节点辅助程序。旧 Release 缺少脚本时会停止。自定义 `SCRIPT_URL` 时，仍需在该 URL 后加 `.sha256` 提供校验文件。
+- `sb` → `11) sing-box 管理` → `6) 更新面板` 从 `singbox-plus-v<版本>` Release 下载 `install-singbox.sh` 和 `SHA256SUMS`，校验后安装同版本的节点辅助程序。旧 Release 缺少脚本时会停止。自定义 `SCRIPT_URL` 时，仍需在该 URL 后加 `.sha256` 提供校验文件。
 - 从旧版更新脚本首次切换时，可下载上方新版脚本，使用 `bash install-singbox.sh upgrade` 更新已有的 `sb.json` 部署。备份位于 `/etc/sing-box/backups/`，保留最近 3 份。
 - 只有 `ysq-state.db`、`state.db`、旧 Agent 配置或核心配置而缺少 `sb.json` 时，脚本会备份并停止。旧版 v1 请保留原部署，另行安装新版、重新接入并验证后再切换。
 
@@ -68,10 +68,22 @@ sb
 ```
 
 ```text
-=== sing-box 管理面板 ===
-1) 查看节点      2) 添加节点      3) 修改节点      4) 删除节点
-5) 落地节点池    6) 用户管理      7) 分流/RuleSet  8) 更新面板
-9) 卸载          10) 中控连接管理 11) sing-box 管理 0) 退出
+==============================
+ sing-box 管理面板  v2026.12.29.2
+==============================
+1)  查看节点直链
+2)  查看 Clash YAML
+3)  添加节点
+4)  删除节点
+5)  修改节点
+6)  落地管理
+7)  用户管理
+8)  流量统计
+9)  分流管理
+10) 中控连接管理
+11) sing-box 管理
+0)  退出
+==============================
 ```
 
 ---

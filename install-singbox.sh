@@ -5,7 +5,7 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.1"
+VERSION="2026.12.29.2"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
@@ -205,9 +205,11 @@ SERVICE_MANAGER="none"
 
 detect_runtime() {
   if [ -r /etc/os-release ]; then
-    # shellcheck disable=SC1091
-    . /etc/os-release
-    OS_ID="${ID:-unknown}"
+    OS_ID="$(
+      # shellcheck disable=SC1091
+      . /etc/os-release
+      printf '%s' "${ID:-unknown}"
+    )"
   fi
   if command -v apt-get >/dev/null 2>&1; then PKG_MANAGER="apt"
   elif command -v dnf >/dev/null 2>&1; then PKG_MANAGER="dnf"
@@ -1450,44 +1452,239 @@ act() {
   return 0
 }
 
+get_singbox_pid() {
+  [ "$SERVICE_MANAGER" != "test" ] || return 0
+  local main_pid="" pid="" cpid comm=""
+  case "$SERVICE_MANAGER" in
+    systemd)
+      main_pid="$(systemctl show -p MainPID --value sing-box 2>/dev/null || true)"
+      [ "$main_pid" = "0" ] && main_pid=""
+      ;;
+    openrc|none)
+      if [ -f "$CORE_PID_FILE" ]; then
+        main_pid="$(cat "$CORE_PID_FILE" 2>/dev/null || true)"
+      fi
+      ;;
+  esac
+
+  if [[ "$main_pid" =~ ^[0-9]+$ ]] && [ -d "/proc/${main_pid}" ]; then
+    comm="$(cat "/proc/${main_pid}/comm" 2>/dev/null || true)"
+    if [ "$comm" = "sing-box" ]; then
+      pid="$main_pid"
+    else
+      # OpenRC supervise-daemon -> singbox-plus wrap -> sing-box 可能有多层子进程
+      local -a queue=("$main_pid")
+      local visited=" ${main_pid} " qidx=0 depth_limit=64 cur=""
+      while [ "$qidx" -lt "${#queue[@]}" ] && [ "$qidx" -lt "$depth_limit" ]; do
+        cur="${queue[$qidx]}"
+        qidx=$((qidx + 1))
+        for cpid in $(cat "/proc/${cur}/task/"*/children 2>/dev/null || true); do
+          [[ "$cpid" =~ ^[0-9]+$ ]] || continue
+          [[ "$visited" == *" ${cpid} "* ]] && continue
+          visited="${visited}${cpid} "
+          if [ "$(cat "/proc/${cpid}/comm" 2>/dev/null || true)" = "sing-box" ]; then
+            pid="$cpid"
+            break 2
+          fi
+          queue+=("$cpid")
+        done
+      done
+      if [ -z "$pid" ] && command -v pgrep >/dev/null 2>&1; then
+        pid="$(pgrep -P "$main_pid" -x sing-box 2>/dev/null | head -n 1 || true)"
+      fi
+    fi
+  fi
+
+  if [ -z "$pid" ] && command -v pidof >/dev/null 2>&1; then
+    pid="$(pidof sing-box 2>/dev/null | awk '{print $1}' || true)"
+  fi
+  if [ -z "$pid" ] && command -v pgrep >/dev/null 2>&1; then
+    pid="$(pgrep -f "sing-box.*-[cC] ${CONFIG_FILE}.*run" 2>/dev/null | head -n 1 || true)"
+  fi
+  echo "$pid"
+}
+
+get_singbox_memory() {
+  local pid rss_kb=""
+  pid="$(get_singbox_pid)"
+  if [ -z "$pid" ]; then
+    echo "-"
+    return 0
+  fi
+
+  if [ -r "/proc/${pid}/status" ]; then
+    rss_kb="$(awk '/^VmRSS:/ {print $2}' "/proc/${pid}/status" 2>/dev/null || true)"
+  fi
+  if [ -z "$rss_kb" ] && command -v ps >/dev/null 2>&1; then
+    rss_kb="$(ps -o rss= -p "$pid" 2>/dev/null | awk '{print $1}' || true)"
+  fi
+
+  if [[ "$rss_kb" =~ ^[0-9]+$ ]] && [ "$rss_kb" -gt 0 ]; then
+    awk -v kb="$rss_kb" 'BEGIN { printf "%.1f MB", kb / 1024 }'
+  else
+    echo "-"
+  fi
+}
+
+print_status_bar() {
+  local status_str ver_str mem_str sb_bin=""
+  sb_bin="$(resolve_singbox_bin)"
+  if [ -n "$sb_bin" ]; then
+    ver_str="$("$sb_bin" version 2>/dev/null | awk 'NR==1 {print $3}' || true)"
+    ver_str="${ver_str:+v${ver_str#v}}"
+    ver_str="${ver_str:-未知}"
+  else
+    ver_str="未安装"
+  fi
+
+  if is_singbox_running; then
+    status_str="${C_GREEN}● 运行中${C_RESET}"
+    mem_str="$(get_singbox_memory)"
+  else
+    status_str="${C_RED}○ 未运行${C_RESET}"
+    mem_str="-"
+  fi
+
+  echo -e "运行状态: ${status_str}  |  版本: ${C_BLUE}${ver_str}${C_RESET}  |  内存占用: ${C_YELLOW}${mem_str}${C_RESET}"
+}
+
+print_listen_summary() {
+  local tcp_bound="" udp_bound="" p
+  local tcp_missing="" udp_missing="" issues=""
+  local active_users=0 node_count=0
+
+  if ! command -v ss >/dev/null 2>&1; then
+    echo -e "监听端口: ${C_RED}○ 无法检测（缺少 ss）${C_RESET}"
+    return 0
+  fi
+
+  tcp_bound="$(ss -H -lnt 2>/dev/null | awk '{s=$4; sub(/^.*:/,"",s); if(s~/^[0-9]+$/) print s}' | sort -u || true)"
+  udp_bound="$(ss -H -lnu 2>/dev/null | awk '{s=$4; sub(/^.*:/,"",s); if(s~/^[0-9]+$/) print s}' | sort -u || true)"
+
+  if [ -f "$STATE_FILE" ]; then
+    active_users="$(jq -r '[.users[]? | select(.enabled != false)] | length' "$STATE_FILE" 2>/dev/null || echo 0)"
+    node_count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
+    [[ "$active_users" =~ ^[0-9]+$ ]] || active_users=0
+    [[ "$node_count" =~ ^[0-9]+$ ]] || node_count=0
+
+    if [ "$active_users" -gt 0 ]; then
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        if ! printf '%s\n' "$tcp_bound" | grep -Fxq "$p"; then
+          tcp_missing="${tcp_missing:+${tcp_missing},}${p}"
+        fi
+      done < <(jq -r '
+        .nodes[]?
+        | select((.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") then "tcp+udp" else "tcp" end)) as $pr | $pr == "tcp" or $pr == "tcp+udp")
+        | .port' "$STATE_FILE" | sort -nu)
+
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        if ! printf '%s\n' "$udp_bound" | grep -Fxq "$p"; then
+          udp_missing="${udp_missing:+${udp_missing},}${p}"
+        fi
+      done < <(jq -r '
+        .nodes[]?
+        | select((.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") then "tcp+udp" else "tcp" end)) as $pr | $pr == "udp" or $pr == "tcp+udp")
+        | .port' "$STATE_FILE" | sort -nu)
+    fi
+  fi
+
+  [ -z "$tcp_missing" ] || issues="TCP ${tcp_missing} 未监听"
+  [ -z "$udp_missing" ] || issues="${issues:+${issues} | }UDP ${udp_missing} 未监听"
+  if ! printf '%s\n' "$tcp_bound" | grep -Fxq "$V2RAY_API_PORT"; then
+    issues="${issues:+${issues} | }API ${V2RAY_API_PORT} 未监听"
+  fi
+
+  if [ -z "$issues" ]; then
+    if [ "$active_users" -eq 0 ] && [ "$node_count" -gt 0 ]; then
+      echo -e "监听端口: ${C_GREEN}● 正常${C_RESET}（当前无启用用户，入站监听已暂停）"
+    else
+      echo -e "监听端口: ${C_GREEN}● 正常${C_RESET}"
+    fi
+  else
+    echo -e "监听端口: ${C_RED}○ 异常${C_RESET} | ${issues}"
+  fi
+}
+
 singbox_management_menu() {
-  local choice
+  local choice rc=0
   while true; do
     step "sing-box 管理"
-    echo "1) 查看节点信息  2) 查看 YAML  3) 查看日志  4) 流量统计  5) 重启 sing-box"
-    echo "6) 更新核心      7) 开机自启   8) 关闭 sing-box  9) 刷新公网 IP  0) 返回"
-    read_line "请选择: " choice || return 0
+    print_status_bar
+    print_listen_summary
+    echo "状态文件: ${STATE_FILE}"
+    echo "配置文件: ${CONFIG_FILE}"
+    echo
+    echo "1) 查看 sing-box 日志"
+    echo "2) 重启 sing-box"
+    echo "3) 关闭 sing-box"
+    echo "4) 刷新配置 IP"
+    echo "5) 更新 sing-box 内核"
+    echo "6) 更新面板"
+    echo "7) 开机自启（含崩溃拉起）"
+    echo "8) 卸载 sing-box"
+    echo "0) 返回"
+    read_line "请输入选项: " choice || return 0
     case "$choice" in
-      1) act show_info ;; 2) act show_yaml ;; 3) act show_logs ;;
-      4) act show_traffic_stats ;; 5) act restart_wizard ;; 6) act update_core_wizard ;;
-      7) act autostart_wizard ;; 8) act stop_singbox_wizard ;; 9) act refresh_ip_wizard ;;
-      0|"") return 0 ;; *) warn "输入错误。" ;;
+      1) act show_logs ;;
+      2) act restart_wizard ;;
+      3) act stop_singbox_wizard ;;
+      4) act refresh_ip_wizard ;;
+      5) act update_core_wizard ;;
+      6) rc=0; act update_panel_wizard || rc=$?; [ "$rc" = "$RESTART_PANEL_RC" ] && return "$rc" ;;
+      7) act autostart_wizard ;;
+      8) rc=0; act uninstall_all || rc=$?; [ "$rc" = "$EXIT_PANEL_RC" ] && return "$rc" ;;
+      0|"") return 0 ;;
+      *) warn "输入错误。" ;;
     esac
   done
 }
 
 panel_menu() {
+  need_root
+  need_state
+  config_cli recover || die "状态文件恢复失败，请检查 ${STATE_FILE}。"
+
   local choice rc=0
   while true; do
     echo
-    echo -e "${C_BOLD}=== sing-box 管理面板 v${VERSION} ===${C_RESET}"
-    is_singbox_running && echo -e "sing-box: ${C_GREEN}● 运行中${C_RESET}" || echo -e "sing-box: ${C_RED}○ 未运行${C_RESET}"
-    echo "1) 查看节点      2) 添加节点      3) 修改节点      4) 删除节点"
-    echo "5) 落地节点池    6) 用户管理      7) 分流/RuleSet  8) 更新面板"
-    echo "9) 卸载          10) 中控连接管理 11) sing-box 管理 0) 退出"
-    read_line "请选择: " choice || exit 0
+    echo -e "${C_BOLD}==============================${C_RESET}"
+    echo -e "${C_BOLD} sing-box 管理面板  v${VERSION}${C_RESET}"
+    echo -e "${C_BOLD}==============================${C_RESET}"
+    print_status_bar
+    print_listen_summary
+    echo
+
+    state_cli list-nodes || true
+    echo
+
+    echo "1)  查看节点直链"
+    echo "2)  查看 Clash YAML"
+    echo "3)  添加节点"
+    echo "4)  删除节点"
+    echo "5)  修改节点"
+    echo "6)  落地管理"
+    echo "7)  用户管理"
+    echo "8)  流量统计"
+    echo "9)  分流管理"
+    echo "10) 中控连接管理"
+    echo "11) sing-box 管理"
+    echo "0)  退出"
+    echo "=============================="
+    read_line "请输入选项: " choice || exit 0
     case "$choice" in
-      1) act state_cli list-nodes ;;
-      2) act add_node_wizard ;;
-      3) act modify_node_wizard ;;
+      1) act show_info ;;
+      2) act show_yaml ;;
+      3) act add_node_wizard ;;
       4) act delete_node_wizard ;;
-      5) landing_pool_menu ;;
-      6) user_management_menu ;;
-      7) routing_menu ;;
-      8) rc=0; act update_panel_wizard || rc=$?; [ "$rc" = "$RESTART_PANEL_RC" ] && exec bash "$INSTALLER_FILE" panel ;;
-      9) rc=0; act uninstall_all || rc=$?; [ "$rc" = "$EXIT_PANEL_RC" ] && exit 0 ;;
+      5) act modify_node_wizard ;;
+      6) landing_pool_menu ;;
+      7) user_management_menu ;;
+      8) act show_traffic_stats ;;
+      9) routing_menu ;;
       10) central_management_menu ;;
-      11) singbox_management_menu ;;
+      11) rc=0; singbox_management_menu || rc=$?; [ "$rc" = "$RESTART_PANEL_RC" ] && exec bash "$INSTALLER_FILE" panel; [ "$rc" = "$EXIT_PANEL_RC" ] && exit 0 ;;
       0|"") exit 0 ;;
       *) warn "输入错误。" ;;
     esac
