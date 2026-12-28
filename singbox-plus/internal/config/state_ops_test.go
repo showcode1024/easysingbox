@@ -13,7 +13,7 @@ func newTestStateOps(t *testing.T) (StateOps, *fakeService) {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("TEST_ROOT", root)
-	p := Layout(root, filepath.Join(root, "etc", "sing-box", "state.db"))
+	p := Layout(root, filepath.Join(root, "etc", "sing-box", "sb.json"))
 	for _, dir := range []string{filepath.Dir(p.Core), p.Data, filepath.Dir(p.Info)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -140,6 +140,35 @@ func TestStateOpsCRUDPortConflictsManagedGuardAndSetIP(t *testing.T) {
 	}
 	if err := ops.UserDel(ctx, 1); err == nil {
 		t.Fatal("UserDel must fail in managed mode")
+	}
+
+	// Snell nodes without --psk must receive distinct random PSKs (not global snell_psk).
+	snell1, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "snell", Port: 20004})
+	if err != nil {
+		t.Fatalf("NodeAdd snell1: %v", err)
+	}
+	snell2, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "snell", Port: 20005})
+	if err != nil {
+		t.Fatalf("NodeAdd snell2: %v", err)
+	}
+	stAfterSnell, _ := ops.read()
+	if str(snell1, "psk") == "" || str(snell1, "psk") == str(stAfterSnell, "snell_psk") || str(snell1, "psk") == str(snell2, "psk") {
+		t.Fatalf("expected unique per-node Snell PSKs, got psk1=%q psk2=%q global=%q", str(snell1, "psk"), str(snell2, "psk"), str(stAfterSnell, "snell_psk"))
+	}
+
+	// Non-SS-2022 node must reject BlockCN mutation.
+	blockCN := true
+	if err := ops.NodeEdit(ctx, NodeEditOptions{Index: 1, BlockCN: &blockCN}); err == nil {
+		t.Fatal("expected NodeEdit to reject BlockCN on non-ss2022 node")
+	}
+
+	// NextPort must wrap around to MinNodePort when start=65535 is taken.
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "vless", Port: 65535}); err != nil {
+		t.Fatalf("NodeAdd 65535: %v", err)
+	}
+	wrapped, err := ops.NextPort(65535, "tcp")
+	if err != nil || wrapped != 10000 {
+		t.Fatalf("NextPort wrap = %d, %v; want 10000", wrapped, err)
 	}
 
 	// Table formatting sanity checks.

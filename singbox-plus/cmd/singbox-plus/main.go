@@ -69,7 +69,7 @@ Commands:
   parse-landing [--json]                  Parse and validate landing share URI or JSON from stdin
   failover [opts] | <config> <status>     Run primary/backup landing failover monitor
   config [normalize|render|info|yaml|write|apply|recover|restart]  Render or apply local state
-  state <subcommand> [flags]              Manage state.db (init/validate/list/CRUD/set-ip)
+  state <subcommand> [flags]              Manage sb.json (init/validate/list/CRUD/set-ip)
   agent [opts] <subcommand> [sub-flags]   Run or manage the HTTPS center node agent
 
 Run "singbox-plus <command> -h" for command-specific options.

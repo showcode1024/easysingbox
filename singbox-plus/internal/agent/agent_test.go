@@ -191,7 +191,7 @@ func TestSampleRestartDeltaInflightRetryAndAutoDetachOn401(t *testing.T) {
 	logPath := filepath.Join(root, "sing-box.log")
 	_ = os.WriteFile(logPath, nil, 0o600)
 
-	// Pre-populate managed state.db.
+	// Pre-populate managed sb.json.
 	rawState, _ := ReadJSONMap(statePath)
 	rawState["management"] = map[string]any{"mode": "managed", "node_id": nid, "revision": 1}
 	rawState["users"] = []any{map[string]any{

@@ -147,6 +147,10 @@ func (s *Server) readJSON(r *http.Request, dst any) error {
 	if err := dec.Decode(dst); err != nil {
 		return apiErr(400, "JSON 格式不正确")
 	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return apiErr(400, "JSON 格式不正确")
+	}
 	return nil
 }
 
@@ -169,7 +173,7 @@ func (s *Server) cookieToken(r *http.Request) string {
 func (s *Server) setCookie(w http.ResponseWriter, token string, clear bool) {
 	maxAge := SessionSeconds
 	if clear {
-		maxAge = 0
+		maxAge = -1
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
@@ -441,7 +445,6 @@ func (s *Server) dispatchAdminGET(w http.ResponseWriter, r *http.Request, sess *
 		}
 		s.writeJSON(w, 200, v)
 	case "/api/admin/backup":
-		auditLog(s.Store.DB, sess.Username, "center.backup", "导出数据库备份")
 		bakPath, err := s.Store.Backup()
 		if err != nil {
 			return err
@@ -456,6 +459,7 @@ func (s *Server) dispatchAdminGET(w http.ResponseWriter, r *http.Request, sess *
 		if err != nil {
 			return err
 		}
+		auditLog(s.Store.DB, sess.Username, "center.backup", "导出数据库备份")
 		name := fmt.Sprintf("center-panel-backup-%s.db", time.Now().UTC().Format("20060102-150405"))
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)

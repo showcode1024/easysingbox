@@ -23,7 +23,7 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
 | `snell` | `snell=41456` | 指定 Snell v6（TCP，固定 `mode: default`，可与 TUIC UDP 复用端口）节点端口（`10000-65535`）。 |
 | `-y` / `--yes` | `-y` | 静默使用预设默认密钥与 SNI，跳过交互提问。 |
 
-> 已存在有效的 `/etc/sing-box/state.db` 时，重新运行安装脚本会自动沿用，不会覆盖。
+> 已存在有效的 `/etc/sing-box/sb.json` 时，重新运行安装脚本会自动沿用，不会覆盖。
 
 ---
 
@@ -36,7 +36,7 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
    - `stats`：零依赖 h2c gRPC V2Ray StatsService 查询；
    - `parse-landing`：落地分享链接（VLESS Reality / TUIC v5 / SOCKS5 / Shadowsocks）规范化解析；
    - `failover`：主备落地自动故障切换与回切；
-   - `config`：`state.db` 渲染、导出、`sing-box check` 校验、原子提交与 `.recovery` 回滚；
+   - `config`：`sb.json` 渲染、导出、`sing-box check` 校验、原子提交与 `.recovery` 回滚；
    - `state`：节点 / 落地 / 用户 / 分流域名 / Rule Set / 展示 IP 的强类型 CRUD 与中文表格输出；
    - `agent`：Protocol v2 轻量中控客户端（60s 单循环采样与同步、幂等 `report_id` 防双计、纯内存域名/来源 IP 每日计数聚合、`401` 自动解绑回归单机）。
 2. **`center-panel`**（可选网页中控，纯 Go + `modernc.org/sqlite` + `//go:embed`）：
@@ -108,7 +108,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o center-panel ./cmd/center-pane
 | `/usr/local/libexec/singbox-plus` | 节点端纯静态 Go 辅助工具（无 SQLite 依赖） |
 | `/usr/local/bin/center-panel` | 可选网页中控纯静态 Go 二进制（独立管理机部署） |
 | `/etc/sing-box/config.json` | sing-box 服务端核心运行配置 |
-| `/etc/sing-box/state.db` | 节点、落地池、用户与分流状态（JSON，权限 `600`） |
+| `/etc/sing-box/sb.json` | 节点、落地池、用户与分流配置（JSON，权限 `600`） |
 | `/etc/sing-box/cert/` | TUIC v5 自签证书目录 |
 | `/var/log/sing-box/` | sing-box 不可变分片日志目录 |
 | `/var/lib/singbox-failover/status.json` | 主备落地故障切换状态文件 |

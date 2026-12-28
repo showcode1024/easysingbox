@@ -33,15 +33,17 @@ const (
 
 var (
 	sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	releaseRe   = regexp.MustCompile(`^center-panel-v([0-9]+\.[0-9]+\.[0-9]+(?:[-.][0-9A-Za-z.]+)?)$`)
+	releaseRe   = regexp.MustCompile(`^(?:center-panel-v|singbox-plus-v)([0-9]+\.[0-9]+\.[0-9]+(?:[-.][0-9A-Za-z.]+)?)$`)
 )
 
 // Updater downloads and atomically replaces the center-panel binary from GitHub Releases
 // with fail-closed SHA256SUMS verification and pre-swap --check validation.
 type Updater struct {
-	ExePath string
-	Repo    string
-	Dev     bool
+	ExePath     string
+	Repo        string
+	Dev         bool
+	apiBase     string
+	releaseBase string
 
 	mu          sync.Mutex
 	httpClient  *http.Client
@@ -129,10 +131,22 @@ func (u *Updater) canWrite() bool {
 }
 
 func (u *Updater) fetchLatestRelease(ctx context.Context) (version, tarURL, sumsURL, tarName string, err error) {
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=30", url.PathEscape(strings.Split(u.Repo, "/")[0])+"/"+url.PathEscape(strings.Split(u.Repo, "/")[1]))
 	if strings.Count(u.Repo, "/") != 1 {
 		return "", "", "", "", apiErr(400, "更新仓库格式不正确")
 	}
+	parts := strings.Split(u.Repo, "/")
+	if parts[0] == "" || parts[1] == "" {
+		return "", "", "", "", apiErr(400, "更新仓库格式不正确")
+	}
+	apiBase := strings.TrimRight(u.apiBase, "/")
+	if apiBase == "" {
+		apiBase = "https://api.github.com"
+	}
+	releaseBase := strings.TrimRight(u.releaseBase, "/")
+	if releaseBase == "" {
+		releaseBase = "https://github.com"
+	}
+	apiURL := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=30", apiBase, url.PathEscape(parts[0]), url.PathEscape(parts[1]))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return "", "", "", "", err
@@ -150,21 +164,39 @@ func (u *Updater) fetchLatestRelease(ctx context.Context) (version, tarURL, sums
 		TagName    string `json:"tag_name"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
+			Name string `json:"name"`
+		} `json:"assets"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&releases); err != nil {
 		return "", "", "", "", apiErr(502, "解析发布列表失败")
 	}
+	arch := runtime.GOARCH
 	for _, r := range releases {
 		if r.Draft || r.Prerelease {
 			continue
 		}
-		if m := releaseRe.FindStringSubmatch(r.TagName); len(m) == 2 {
-			version = m[1]
-			arch := runtime.GOARCH
-			tarName = fmt.Sprintf("center-panel-%s-linux-%s.tar.gz", version, arch)
-			base := fmt.Sprintf("https://github.com/%s/releases/download/%s", u.Repo, r.TagName)
-			return version, base + "/" + tarName, base + "/SHA256SUMS", tarName, nil
+		m := releaseRe.FindStringSubmatch(r.TagName)
+		if len(m) != 2 {
+			continue
 		}
+		version = m[1]
+		tarName = fmt.Sprintf("center-panel-%s-linux-%s.tar.gz", version, arch)
+		if len(r.Assets) > 0 {
+			hasTar, hasSums := false, false
+			for _, a := range r.Assets {
+				if a.Name == tarName {
+					hasTar = true
+				} else if a.Name == "SHA256SUMS" {
+					hasSums = true
+				}
+			}
+			if !hasTar || !hasSums {
+				continue
+			}
+		}
+		base := fmt.Sprintf("%s/%s/releases/download/%s", releaseBase, u.Repo, r.TagName)
+		return version, base + "/" + tarName, base + "/SHA256SUMS", tarName, nil
 	}
 	return "", "", "", "", apiErr(404, "未找到可用的 center-panel 发布版本")
 }
@@ -303,6 +335,10 @@ func lookupSHA256(sumsText, filename string) string {
 }
 
 func extractBinary(tarGz []byte, target string) ([]byte, error) {
+	return extractBinaryLimit(tarGz, target, maxUpdateBytes)
+}
+
+func extractBinaryLimit(tarGz []byte, target string, maxBytes int64) ([]byte, error) {
 	gr, err := gzip.NewReader(bytes.NewReader(tarGz))
 	if err != nil {
 		return nil, err
@@ -318,7 +354,14 @@ func extractBinary(tarGz []byte, target string) ([]byte, error) {
 			return nil, err
 		}
 		if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == target {
-			return io.ReadAll(io.LimitReader(tr, maxUpdateBytes))
+			data, err := io.ReadAll(io.LimitReader(tr, maxBytes+1))
+			if err != nil {
+				return nil, err
+			}
+			if int64(len(data)) > maxBytes {
+				return nil, errors.New("binary exceeds size limit")
+			}
+			return data, nil
 		}
 	}
 	return nil, errors.New("binary not found in archive")

@@ -66,7 +66,7 @@ func Resolve(p string) string {
 func AgentConfig() string    { return Resolve("/etc/singbox-agent/config.json") }
 func AgentState() string     { return Resolve("/var/lib/singbox-agent/state.json") }
 func AgentSocket() string    { return Resolve("/run/singbox-agent.sock") }
-func StateFile() string      { return Resolve("/etc/sing-box/state.db") }
+func StateFile() string      { return Resolve("/etc/sing-box/sb.json") }
 func CoreConfig() string     { return Resolve("/etc/sing-box/config.json") }
 func CoreBin() string        { return Resolve("/usr/local/bin/sing-box") }
 func PlusBin() string        { return Resolve("/usr/local/libexec/singbox-plus") }

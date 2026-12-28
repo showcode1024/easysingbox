@@ -40,7 +40,7 @@ fi
 SINGBOX_PLUS_BIN="${TEST_ROOT}/usr/local/libexec/singbox-plus"
 CONFIG_DIR="${TEST_ROOT}/etc/sing-box"
 CONFIG_FILE="${TEST_ROOT}/etc/sing-box/config.json"
-STATE_FILE="${TEST_ROOT}/etc/sing-box/state.db"
+STATE_FILE="${TEST_ROOT}/etc/sing-box/sb.json"
 CERT_DIR="${TEST_ROOT}/etc/sing-box/cert"
 LOG_FILE="${TEST_ROOT}/var/log/sing-box/sing-box.log"
 INFO_FILE="${TEST_ROOT}/root/singbox-node-info.txt"
@@ -116,13 +116,16 @@ trim() {
 
 read_line() {
   local prompt="$1" __var="$2" __val=""
-  read -rp "$prompt" __val || true
+  read -rp "$prompt" __val || return "$CANCEL_RC"
   printf -v "$__var" '%s' "$(trim "$__val")"
 }
 
 confirm_or_cancel() {
   local prompt="$1" def="${2:-n}" msg="${3:-已取消。}" ans=""
-  read_line "$prompt" ans
+  if ! read_line "$prompt" ans; then
+    [ -z "$msg" ] || info "$msg"
+    return "$CANCEL_RC"
+  fi
   ans="${ans:-$def}"
   case "${ans,,}" in
     y|yes) return 0 ;;
@@ -148,6 +151,7 @@ EOF
 
 ACTION=""
 CLI_YES=0
+CLI_NODE_ARGS=0
 CLI_VLESS_PORT=""
 CLI_TUIC_PORT=""
 CLI_SS2022_PORT=""
@@ -160,19 +164,37 @@ set_action() {
   ACTION="$1"
 }
 
+validate_cli_port() {
+  local arg="$1" val="$2"
+  if [ -z "$val" ] || ! [[ "$val" =~ ^[0-9]+$ ]]; then
+    err "端口参数必须为 0 或 ${MIN_NODE_PORT}-65535: $arg"
+    exit 1
+  fi
+  if [ "$val" != "0" ] && ( [ "$val" -lt "$MIN_NODE_PORT" ] || [ "$val" -gt 65535 ] ); then
+    err "端口参数超出范围 (${MIN_NODE_PORT}-65535): $arg"
+    exit 1
+  fi
+}
+
 for arg in "$@"; do
   case "$arg" in
     install|panel|upgrade) set_action "$arg" ;;
     -y|--yes) CLI_YES=1 ;;
-    vless=*) CLI_VLESS_PORT="${arg#vless=}" ;;
-    tuic=*) CLI_TUIC_PORT="${arg#tuic=}" ;;
-    ss2022=*) CLI_SS2022_PORT="${arg#ss2022=}" ;;
-    snell=*) CLI_SNELL_PORT="${arg#snell=}" ;;
+    vless=*) CLI_VLESS_PORT="${arg#vless=}"; validate_cli_port "$arg" "$CLI_VLESS_PORT"; CLI_NODE_ARGS=1 ;;
+    tuic=*) CLI_TUIC_PORT="${arg#tuic=}"; validate_cli_port "$arg" "$CLI_TUIC_PORT"; CLI_NODE_ARGS=1 ;;
+    ss2022=*) CLI_SS2022_PORT="${arg#ss2022=}"; validate_cli_port "$arg" "$CLI_SS2022_PORT"; CLI_NODE_ARGS=1 ;;
+    snell=*) CLI_SNELL_PORT="${arg#snell=}"; validate_cli_port "$arg" "$CLI_SNELL_PORT"; CLI_NODE_ARGS=1 ;;
     -h|--help) usage; exit 0 ;;
     *) err "未知参数: $arg"; usage; exit 1 ;;
   esac
 done
-[ -n "$ACTION" ] || ACTION="$([ -f "$STATE_FILE" ] && echo panel || echo install)"
+if [ -z "$ACTION" ]; then
+  if [ "$CLI_NODE_ARGS" = 1 ] || [ "$CLI_YES" = 1 ] || [ ! -f "$STATE_FILE" ]; then
+    ACTION="install"
+  else
+    ACTION="panel"
+  fi
+fi
 
 # -------------------------
 # 系统检测与依赖安装
@@ -279,11 +301,25 @@ singbox_plus_current_version() {
 valid_version() { [[ "${1:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; }
 
 get_latest_version() {
-  local repo="${1:-$SINGBOX_REPO}" prefix="${2:-v}" version=""
-  version="$(curl -fsSL --max-time 15 "https://github.com/${repo}/tags" 2>/dev/null \
-    | grep -oE "${prefix}[0-9]+\.[0-9]+\.[0-9]+" \
-    | sed "s/^${prefix}//" \
-    | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)"
+  local repo="${1:-$SINGBOX_REPO}" prefix="${2:-v}" version="" esc_prefix=""
+  esc_prefix="${prefix//./\\.}"
+  if command -v jq >/dev/null 2>&1; then
+    version="$(curl -fsSL --max-time 15 "https://api.github.com/repos/${repo}/releases?per_page=100" 2>/dev/null \
+      | jq -r '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name' 2>/dev/null \
+      | grep -oE "^${esc_prefix}[0-9]+\.[0-9]+\.[0-9]+$" \
+      | sed "s/^${esc_prefix}//" \
+      | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)"
+  fi
+  if ! valid_version "$version" && [ "$prefix" = "v" ]; then
+    version="$(curl -fsSL -o /dev/null -w '%{url_effective}' --max-time 15 "https://github.com/${repo}/releases/latest" 2>/dev/null \
+      | sed -n "s|.*/tag/${esc_prefix}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p" || true)"
+  fi
+  if ! valid_version "$version"; then
+    version="$(curl -fsSL --max-time 15 "https://github.com/${repo}/tags" 2>/dev/null \
+      | grep -oE "/releases/tag/${esc_prefix}[0-9]+\.[0-9]+\.[0-9]+\"" \
+      | sed "s|^/releases/tag/${esc_prefix}||; s|\"$||" \
+      | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)"
+  fi
   valid_version "$version" || version=""
   echo "$version"
 }
@@ -598,10 +634,74 @@ is_named_service_autorespawn() {
 service_enable() { enable_named_service sing-box; }
 service_disable() { disable_named_service sing-box; }
 
+pid_alive() {
+  local pidf="$1" pid
+  [ -s "$pidf" ] || return 1
+  pid="$(cat "$pidf" 2>/dev/null || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+
+stop_pid() {
+  local pidf="$1" pid
+  if pid_alive "$pidf"; then
+    pid="$(cat "$pidf")"
+    kill "$pid" 2>/dev/null || true
+    sleep 0.3
+    pid_alive "$pidf" && kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$pidf"
+}
+
+start_bg() {
+  local pidf="$1"
+  shift
+  stop_pid "$pidf"
+  mkdir -p "$(dirname "$pidf")"
+  nohup "$@" </dev/null >/dev/null 2>&1 &
+  echo $! > "$pidf"
+}
+
+stop_failover_service() {
+  case "$SERVICE_MANAGER" in
+    systemd) systemctl stop singbox-failover 2>/dev/null || true ;;
+    openrc) rc-service singbox-failover stop 2>/dev/null || true ;;
+    none) stop_pid "$FAILOVER_PID_FILE" ;;
+    test) rm -f "${TEST_ROOT}/run/test-failover-running" ;;
+  esac
+}
+
+sync_failover_service() {
+  if failover_configured; then
+    install_failover_bundle || return 1
+    case "$SERVICE_MANAGER" in
+      systemd)
+        systemctl enable singbox-failover >/dev/null 2>&1 || true
+        systemctl restart singbox-failover || return 1
+        ;;
+      openrc)
+        rc-update add singbox-failover default >/dev/null 2>&1 || true
+        rc-service singbox-failover restart || return 1
+        ;;
+      none)
+        ensure_singbox_plus || return 1
+        start_bg "$FAILOVER_PID_FILE" "$SINGBOX_PLUS_BIN" failover --config "$CONFIG_FILE" --status "$FAILOVER_STATUS_FILE"
+        ;;
+      test)
+        mkdir -p "${TEST_ROOT}/run"
+        : > "${TEST_ROOT}/run/test-failover-running"
+        ;;
+    esac
+  else
+    stop_failover_service
+    disable_named_service singbox-failover 2>/dev/null || true
+  fi
+}
+
 is_singbox_running() {
   case "$SERVICE_MANAGER" in
     systemd) systemctl is-active --quiet sing-box 2>/dev/null ;;
     openrc) rc-service sing-box status >/dev/null 2>&1 ;;
+    none) pid_alive "$CORE_PID_FILE" ;;
     test) [ -f "${TEST_ROOT}/run/test-singbox-running" ] ;;
     *) return 1 ;;
   esac
@@ -611,14 +711,25 @@ service_stop() {
   case "$SERVICE_MANAGER" in
     systemd) systemctl stop sing-box 2>/dev/null || true ;;
     openrc) rc-service sing-box stop 2>/dev/null || true ;;
+    none) stop_pid "$CORE_PID_FILE" ;;
     test) rm -f "${TEST_ROOT}/run/test-singbox-running" ;;
   esac
 }
 
 service_restart() {
+  local sb_bin=""
   case "$SERVICE_MANAGER" in
     systemd) systemctl restart sing-box ;;
     openrc) rc-service sing-box restart ;;
+    none)
+      ensure_singbox_plus || return 1
+      sb_bin="$(resolve_singbox_bin)"
+      [ -n "$sb_bin" ] || { err "未找到 sing-box 可执行文件。"; return 1; }
+      mkdir -p "$CORE_LOG_DIR" "$CORE_DATA_DIR"
+      start_bg "$CORE_PID_FILE" "$SINGBOX_PLUS_BIN" wrap --dir "$CORE_LOG_DIR" --name sing-box.log --max 4M --keep 2 -- "$sb_bin" -D "$CORE_DATA_DIR" -c "$CONFIG_FILE" run
+      sleep 0.3
+      pid_alive "$CORE_PID_FILE"
+      ;;
     test) mkdir -p "${TEST_ROOT}/run"; : > "${TEST_ROOT}/run/test-singbox-running" ;;
     *) return 1 ;;
   esac
@@ -628,6 +739,7 @@ agent_service_is_active() {
   case "$SERVICE_MANAGER" in
     systemd) systemctl is-active --quiet singbox-agent 2>/dev/null ;;
     openrc) rc-service singbox-agent status >/dev/null 2>&1 ;;
+    none) pid_alive "$AGENT_PID_FILE" ;;
     test) [ -f "$AGENT_DATA_DIR/test-running" ] ;;
     *) return 1 ;;
   esac
@@ -637,6 +749,7 @@ agent_service_stop() {
   case "$SERVICE_MANAGER" in
     systemd) systemctl stop singbox-agent 2>/dev/null || true ;;
     openrc) rc-service singbox-agent stop 2>/dev/null || true ;;
+    none) stop_pid "$AGENT_PID_FILE" ;;
     test) rm -f "$AGENT_DATA_DIR/test-running" ;;
   esac
 }
@@ -645,6 +758,12 @@ agent_service_start() {
   case "$SERVICE_MANAGER" in
     systemd) systemctl enable singbox-agent >/dev/null 2>&1 || true; systemctl restart singbox-agent ;;
     openrc) rc-update add singbox-agent default >/dev/null 2>&1 || true; rc-service singbox-agent restart ;;
+    none)
+      ensure_singbox_plus || return 1
+      start_bg "$AGENT_PID_FILE" "$SINGBOX_PLUS_BIN" agent run --config "$AGENT_CONFIG_FILE"
+      sleep 0.2
+      pid_alive "$AGENT_PID_FILE"
+      ;;
     test) mkdir -p "$AGENT_DATA_DIR"; : > "$AGENT_DATA_DIR/test-running" ;;
     *) return 1 ;;
   esac
@@ -753,7 +872,7 @@ ask_free_port() {
   local proto="$1" suggested p
   suggested="$(state_cli next-port --start "$MIN_NODE_PORT" --proto "$proto")" || suggested="$MIN_NODE_PORT"
   while true; do
-    read_line "监听端口 [${suggested}，0 取消]: " p
+    read_line "监听端口 [${suggested}，0 取消]: " p || return $?
     [ "$p" != "0" ] || return "$CANCEL_RC"
     p="${p:-$suggested}"
     if state_cli check-port --port "$p" --proto "$proto"; then
@@ -764,15 +883,16 @@ ask_free_port() {
 }
 
 create_landing_inline() {
-  local raw disp normalized created
-  read_line "粘贴落地分享链接 (vless:// tuic:// socks5:// ss://，0 取消): " raw
+  local raw disp normalized created id
+  read_line "粘贴落地分享链接 (vless:// tuic:// socks5:// ss://，0 取消): " raw || return $?
   [ -n "$raw" ] && [ "$raw" != "0" ] || return "$CANCEL_RC"
   ensure_singbox_plus || return 1
   normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)" || return 1
-  read_line "落地显示名称（留空默认服务器地址）: " disp
+  read_line "落地显示名称（留空默认服务器地址）: " disp || return $?
   created="$(printf '%s\n' "$normalized" | state_cli landing-add --json-stdin --display "$disp")" || return 1
-  ok "已添加落地: $(jq -r '.id' <<<"$created")"
-  printf '%s\n' "$(jq -r '.id' <<<"$created")"
+  id="$(jq -r '.id' <<<"$created")"
+  ok "已添加落地: ${id}" >&2
+  printf '%s\n' "$id"
 }
 
 add_node_wizard() {
@@ -780,7 +900,7 @@ add_node_wizard() {
   local t_choice kind port out_choice landing_id="" backup_id="" psk="" block_cn=""
   local -a flags=()
   echo "1) VLESS Reality   2) TUIC v5   3) SS-2022   4) Snell v6   0) 取消"
-  read_line "选择协议: " t_choice
+  read_line "选择协议: " t_choice || return $?
   case "$t_choice" in
     1) kind=vless ;; 2) kind=tuic ;; 3) kind=ss2022 ;; 4) kind=snell ;; 0|"") return "$CANCEL_RC" ;; *) return 1 ;;
   esac
@@ -789,55 +909,73 @@ add_node_wizard() {
   [ "$kind" = "ss2022" ] && proto=tcp+udp
   port="$(ask_free_port "$proto")" || return $?
   flags=(--type "$kind" --port "$port")
-  read_line "是否使用落地中转？[y/N]: " out_choice
+  read_line "是否使用落地中转？[y/N]: " out_choice || return $?
   if [[ "${out_choice,,}" =~ ^(y|yes)$ ]]; then
     state_cli list-landings
-    read_line "输入主落地 ID（留空则新建落地，0 取消）: " landing_id
+    read_line "输入主落地 ID（留空则新建落地，0 取消）: " landing_id || return $?
     [ "$landing_id" != "0" ] || return "$CANCEL_RC"
     if [ -z "$landing_id" ]; then
       landing_id="$(create_landing_inline)" || return $?
     fi
     flags+=(--landing "$landing_id")
-    read_line "输入备用落地 ID（可选，回车跳过）: " backup_id
+    read_line "输入备用落地 ID（可选，回车跳过）: " backup_id || return $?
     [ -z "$backup_id" ] || flags+=(--backup "$backup_id")
   fi
   if [ "$kind" = "ss2022" ]; then
-    read_line "是否拒绝 CN 源 IP？[y/N]: " block_cn
+    read_line "是否拒绝 CN 源 IP？[y/N]: " block_cn || return $?
     [[ "${block_cn,,}" =~ ^(y|yes)$ ]] && flags+=(--block-cn)
   elif [ "$kind" = "snell" ]; then
-    read_line "自定义 PSK（留空使用全局默认）: " psk
+    read_line "自定义 PSK（留空自动随机生成）: " psk || return $?
     [ -z "$psk" ] || flags+=(--psk "$psk")
   fi
   state_cli node-add "${flags[@]}" >/dev/null || return 1
+  sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
   ok "节点已添加并生效。"
 }
 
 modify_node_wizard() {
   need_state
-  state_cli list-nodes
-  local idx port sni out_mode lid bak psk block_cn
+  local count idx port sni out_mode lid bak psk block_cn node_type cur_out
   local -a flags=()
-  read_line "输入要修改的节点序号（0 取消）: " idx
+  count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
+  if [ "$count" -eq 0 ]; then
+    info "当前还没有节点。"
+    return "$CANCEL_RC"
+  fi
+  state_cli list-nodes
+  read_line "输入要修改的节点序号（0 取消）: " idx || return $?
   [ -n "$idx" ] && [ "$idx" != "0" ] || return "$CANCEL_RC"
+  if ! [[ "$idx" =~ ^[0-9]+$ ]] || [ "$idx" -lt 1 ] || [ "$idx" -gt "$count" ]; then
+    err "节点序号无效: $idx"
+    return 1
+  fi
+  node_type="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].type // ""' "$STATE_FILE")"
+  cur_out="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].outbound_type // "direct"' "$STATE_FILE")"
   flags=(--index "$idx")
-  read_line "新端口（留空不改）: " port
+  read_line "新端口（留空不改）: " port || return $?
   [ -z "$port" ] || flags+=(--port "$port")
-  read_line "新 SNI（留空不改）: " sni
-  [ -z "$sni" ] || flags+=(--sni "$sni")
-  read_line "新 Snell PSK（留空不改）: " psk
-  [ -z "$psk" ] || flags+=(--psk "$psk")
-  read_line "出口模式 direct / landing（留空不改）: " out_mode
+  if [[ "$node_type" == vless* || "$node_type" == tuic* ]]; then
+    read_line "新 SNI（留空不改）: " sni || return $?
+    [ -z "$sni" ] || flags+=(--sni "$sni")
+  elif [[ "$node_type" == snell* ]]; then
+    read_line "新 Snell PSK（留空不改）: " psk || return $?
+    [ -z "$psk" ] || flags+=(--psk "$psk")
+  fi
+  read_line "出口模式 direct / landing（留空不改，当前 ${cur_out}）: " out_mode || return $?
   [ -z "$out_mode" ] || flags+=(--outbound "$out_mode")
-  if [ "$out_mode" = "landing" ]; then
+  if [ "$out_mode" = "landing" ] || { [ -z "$out_mode" ] && [ "$cur_out" = "landing" ]; }; then
     state_cli list-landings
-    read_line "主落地 ID（留空不改）: " lid
+    read_line "主落地 ID（留空不改）: " lid || return $?
     [ -z "$lid" ] || flags+=(--landing "$lid")
-    read_line "备落地 ID（none 清除，留空不改）: " bak
+    read_line "备落地 ID（none 清除，留空不改）: " bak || return $?
     [ -z "$bak" ] || flags+=(--backup "$bak")
   fi
-  read_line "SS-2022 禁 CN（true / false，留空不改）: " block_cn
-  [ -z "$block_cn" ] || flags+=(--block-cn "$block_cn")
+  if [[ "$node_type" == ss2022* ]]; then
+    read_line "SS-2022 禁 CN（true / false，留空不改）: " block_cn || return $?
+    [ -z "$block_cn" ] || flags+=(--block-cn "$block_cn")
+  fi
   state_cli node-edit "${flags[@]}" || return 1
+  sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
   ok "节点已修改并生效。"
 }
 
@@ -845,10 +983,11 @@ delete_node_wizard() {
   need_state
   state_cli list-nodes
   local idx
-  read_line "输入要删除的节点序号（多个用逗号分隔，0 取消）: " idx
+  read_line "输入要删除的节点序号（多个用逗号分隔，0 取消）: " idx || return $?
   [ -n "$idx" ] && [ "$idx" != "0" ] || return "$CANCEL_RC"
   confirm_or_cancel "确认删除节点 ${idx}？输入 y: " n || return $?
   state_cli node-del --indices "$idx" || return 1
+  sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
   ok "节点已删除。"
 }
 
@@ -859,19 +998,19 @@ landing_pool_menu() {
     step "落地节点池"
     state_cli list-landings
     echo "1) 添加落地   2) 修改落地   3) 删除落地   0) 返回"
-    read_line "请选择: " choice
+    read_line "请选择: " choice || return 0
     case "$choice" in
       1) act create_landing_inline ;;
       2)
-        read_line "落地序号（0 取消）: " idx
+        read_line "落地序号（0 取消）: " idx || continue
         [ -n "$idx" ] && [ "$idx" != "0" ] || continue
-        read_line "粘贴新落地分享链接: " raw
+        read_line "粘贴新落地分享链接: " raw || continue
         [ -n "$raw" ] || continue
         normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)" || continue
-        read_line "显示名称（留空保持）: " disp
+        read_line "显示名称（留空保持）: " disp || continue
         act bash -c 'printf "%s\n" "$1" | "$2" state landing-edit --state "$3" --index "$4" --json-stdin --display "$5"' _ "$normalized" "$SINGBOX_PLUS_BIN" "$STATE_FILE" "$idx" "$disp" ;;
       3)
-        read_line "要删除的落地序号（0 取消）: " idx
+        read_line "要删除的落地序号（0 取消）: " idx || continue
         [ -n "$idx" ] && [ "$idx" != "0" ] || continue
         act state_cli landing-del --index "$idx" ;;
       0|"") return 0 ;;
@@ -887,24 +1026,24 @@ user_management_menu() {
     step "用户管理"
     state_cli list-users
     echo "1) 新增用户   2) 修改/重置用户   3) 删除用户   0) 返回"
-    read_line "请选择: " choice
+    read_line "请选择: " choice || return 0
     case "$choice" in
       1)
-        read_line "用户名（0 取消）: " name
+        read_line "用户名（0 取消）: " name || continue
         [ -n "$name" ] && [ "$name" != "0" ] || continue
         payload="$(jq -nc --arg n "$name" '{name:$n}')"
         act bash -c 'printf "%s\n" "$1" | "$2" state user-add --state "$3" --json-stdin' _ "$payload" "$SINGBOX_PLUS_BIN" "$STATE_FILE" ;;
       2)
-        read_line "用户序号（0 取消）: " idx
+        read_line "用户序号（0 取消）: " idx || continue
         [ -n "$idx" ] && [ "$idx" != "0" ] || continue
-        read_line "新用户名（留空不改）: " name
+        read_line "新用户名（留空不改）: " name || continue
         local reset=false r_ans=""
-        read_line "是否重置全部凭据？[y/N]: " r_ans
+        read_line "是否重置全部凭据？[y/N]: " r_ans || continue
         [[ "${r_ans,,}" =~ ^(y|yes)$ ]] && reset=true
         payload="$(jq -nc --arg n "$name" --argjson r "$reset" '{name:$n,reset:$r}')"
         act bash -c 'printf "%s\n" "$1" | "$2" state user-edit --state "$3" --index "$4" --json-stdin' _ "$payload" "$SINGBOX_PLUS_BIN" "$STATE_FILE" "$idx" ;;
       3)
-        read_line "用户序号（0 取消）: " idx
+        read_line "用户序号（0 取消）: " idx || continue
         [ -n "$idx" ] && [ "$idx" != "0" ] || continue
         confirm_or_cancel "确认删除用户 ${idx}？输入 y: " n || continue
         act state_cli user-del --index "$idx" ;;
@@ -917,7 +1056,7 @@ user_management_menu() {
 domain_list_add() {
   local field="$1" label="$2" list="block" raw
   [ "$field" = "direct_domains" ] && list="direct"
-  read_line "输入要${label}的域名（空格或逗号分隔，0 返回）: " raw
+  read_line "输入要${label}的域名（空格或逗号分隔，0 返回）: " raw || return $?
   raw="${raw//,/ }"
   [ -n "$(trim "$raw")" ] && [ "$(trim "$raw")" != "0" ] || return "$CANCEL_RC"
   # shellcheck disable=SC2086
@@ -928,7 +1067,7 @@ domain_list_add() {
 domain_list_remove() {
   local field="$1" label="$2" list="block" raw
   [ "$field" = "direct_domains" ] && list="direct"
-  read_line "输入要移除的序号（all 清空，0 返回）: " raw
+  read_line "输入要移除的序号（all 清空，0 返回）: " raw || return $?
   [ -n "$raw" ] && [ "$raw" != "0" ] || return "$CANCEL_RC"
   if [ "${raw,,}" = "all" ]; then
     confirm_or_cancel "确认清空全部${label}域名？输入 y: " n || return $?
@@ -946,19 +1085,21 @@ routing_menu() {
     step "分流与 Rule Set"
     state_cli list-rules
     echo "1) 添加屏蔽域名  2) 删除屏蔽域名  3) 添加直连域名  4) 删除直连域名  5) 添加 Rule Set  6) 删除 Rule Set  0) 返回"
-    read_line "请选择: " choice
+    read_line "请选择: " choice || return 0
     case "$choice" in
       1) act domain_list_add blocked_domains 屏蔽 ;;
       2) act domain_list_remove blocked_domains 屏蔽 ;;
       3) act domain_list_add direct_domains 直连 ;;
       4) act domain_list_remove direct_domains 直连 ;;
       5)
-        read_line "规则集名称: " name; read_line "HTTPS URL: " url
-        read_line "动作 (direct/block): " action; read_line "格式 (source/binary) [source]: " format
-        read_line "更新周期 [1d]: " interval
+        read_line "规则集名称: " name || continue
+        read_line "HTTPS URL: " url || continue
+        read_line "动作 (direct/block): " action || continue
+        read_line "格式 (source/binary) [source]: " format || continue
+        read_line "更新周期 [1d]: " interval || continue
         act state_cli rule-add --name "$name" --url "$url" --action "$action" --format "${format:-source}" --interval "${interval:-1d}" ;;
       6)
-        read_line "Rule Set 序号: " idx
+        read_line "Rule Set 序号: " idx || continue
         [ -n "$idx" ] && [ "$idx" != "0" ] || continue
         act state_cli rule-del --index "$idx" ;;
       0|"") return 0 ;;
@@ -989,8 +1130,44 @@ show_traffic_stats() {
   "$SINGBOX_PLUS_BIN" stats || return 1
 }
 
-show_info() { config_cli info --state "$STATE_FILE"; }
-show_yaml() { config_cli yaml --state "$STATE_FILE"; }
+pick_export_user() {
+  local kind="$1" count idx uname
+  count="$(jq -r '(.users // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
+  if [ "$count" -le 1 ]; then
+    uname="$(jq -r '(.users // [])[0].name // ""' "$STATE_FILE" 2>/dev/null || true)"
+    printf '%s\n' "$uname"
+    return 0
+  fi
+  state_cli list-users >&2
+  if [ "$kind" = "info" ]; then
+    warn "输入 0 导出全部用户（包含服务端 REALITY PrivateKey）；输入序号仅导出单个用户。"
+  fi
+  read_line "选择用户序号 [1-${count}，0 全部]: " idx || return $?
+  [ -n "$idx" ] || idx="1"
+  if [ "$idx" = "0" ]; then
+    printf '\n'
+    return 0
+  fi
+  if ! [[ "$idx" =~ ^[0-9]+$ ]] || [ "$idx" -lt 1 ] || [ "$idx" -gt "$count" ]; then
+    err "用户序号无效: $idx"
+    return 1
+  fi
+  jq -r --argjson i "$idx" '(.users // [])[$i-1].name // ""' "$STATE_FILE"
+}
+
+show_export() {
+  local kind="$1" selected=""
+  need_state
+  selected="$(pick_export_user "$kind")" || return $?
+  if [ -n "$selected" ]; then
+    config_cli "$kind" --state "$STATE_FILE" --user "$selected"
+  else
+    config_cli "$kind" --state "$STATE_FILE"
+  fi
+}
+
+show_info() { show_export info; }
+show_yaml() { show_export yaml; }
 show_logs() { [ -f "$LOG_FILE" ] && tail -n 80 "$LOG_FILE" || warn "暂无日志文件。"; }
 
 restart_wizard() {
@@ -1076,15 +1253,16 @@ update_panel_wizard() {
   tmp="${wd}/${INSTALLER_NAME}"
   sums="${wd}/${INSTALLER_NAME}.sha256"
   curl --proto '=https' --tlsv1.2 -fsSL --max-time 30 -o "$tmp" "$url" || die "下载失败。"
+  head -n 1 "$tmp" | grep -qE '^#!/.*bash' || die "下载内容不是有效的 bash 脚本。"
   bash -n "$tmp" || die "候选脚本语法错误。"
-  if curl --proto '=https' --tlsv1.2 -fsSL --max-time 15 -o "$sums" "${url}.sha256" 2>/dev/null; then
-    expect="$(awk 'NR==1{print $1}' "$sums")"
-    actual="$(sha256sum "$tmp" | awk '{print $1}')"
-    if ! [[ "$expect" =~ ^[0-9a-fA-F]{64}$ ]] || [ "${expect,,}" != "${actual,,}" ]; then
-      die "install-singbox.sh SHA256 校验失败，已拒绝覆盖。"
-    fi
-    ok "install-singbox.sh SHA256 校验通过。"
+  curl --proto '=https' --tlsv1.2 -fsSL --max-time 15 -o "$sums" "${url}.sha256" \
+    || die "无法下载 install-singbox.sh.sha256 校验文件，已拒绝覆盖。"
+  expect="$(awk 'NR==1{print $1}' "$sums")"
+  actual="$(sha256sum "$tmp" | awk '{print $1}')"
+  if ! [[ "$expect" =~ ^[0-9a-fA-F]{64}$ ]] || [ "${expect,,}" != "${actual,,}" ]; then
+    die "install-singbox.sh SHA256 校验失败，已拒绝覆盖。"
   fi
+  ok "install-singbox.sh SHA256 校验通过。"
   confirm_or_cancel "确认执行候选脚本升级？输入 y: " y || return $?
   bash "$tmp" upgrade || return 1
   ok "面板已更新。"
@@ -1094,12 +1272,16 @@ update_panel_wizard() {
 uninstall_all() {
   local mode
   echo "1) 彻底删除全部配置与程序   2) 仅移除程序（保留配置与数据）   0) 取消"
-  read_line "请选择: " mode
+  read_line "请选择: " mode || return $?
   [ "$mode" = "1" ] || [ "$mode" = "2" ] || return "$CANCEL_RC"
   confirm_or_cancel "确认卸载？输入 y: " n || return $?
   service_stop; service_disable || true
+  stop_failover_service; disable_named_service singbox-failover || true
   agent_service_disable || true
   rm -f "$CORE_BIN_FILE" "$SINGBOX_PLUS_BIN" "$PANEL_FILE" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$FAILOVER_SYSTEMD_FILE" "$FAILOVER_OPENRC_FILE"
+  if [ "$SERVICE_MANAGER" = "systemd" ]; then
+    systemctl daemon-reload 2>/dev/null || true
+  fi
   if [ "$mode" = "1" ]; then
     rm -rf "$CONFIG_DIR" "$CORE_DATA_DIR" "$CORE_LOG_DIR" "$AGENT_DATA_DIR" "$(dirname "$AGENT_CONFIG_FILE")" "$INFO_FILE" "$YAML_FILE" "$INSTALLER_FILE"
   fi
@@ -1128,13 +1310,13 @@ agent_join_wizard() {
   need_state
   local line url code import_ans res imported skipped
   local -a flags=()
-  read_line "粘贴 HTTPS地址|一次性接入码，回车取消: " line
+  read_line "粘贴 HTTPS地址|一次性接入码，回车取消: " line || return $?
   [ -n "$line" ] || return "$CANCEL_RC"
   [[ "$line" == https://*'|'* ]] || { err "连接信息格式错误。"; return 1; }
   url="$(trim "${line%%|*}")"
   code="$(trim "${line#*|}")"
   valid_agent_join_code "$code" || { err "接入码格式不正确。"; return 1; }
-  read_line "是否将本机现有用户导入中控？[y/N]: " import_ans
+  read_line "是否将本机现有用户导入中控？[y/N]: " import_ans || return $?
   case "${import_ans,,}" in
     y|yes) flags+=(--import-local) ;;
   esac
@@ -1192,7 +1374,7 @@ central_management_menu() {
         else echo "1) 立即同步"; fi
         echo "2) 详细状态   3) 重启 Agent   4) 解绑" ;;
     esac
-    read_line "选择（0 返回）: " choice
+    read_line "选择（0 返回）: " choice || return 0
     case "$mode-$choice" in
       *-0|*-) return 0 ;;
       standalone-1) act agent_join_wizard ;;
@@ -1237,7 +1419,7 @@ singbox_management_menu() {
     step "sing-box 管理"
     echo "1) 查看节点信息  2) 查看 YAML  3) 查看日志  4) 流量统计  5) 重启 sing-box"
     echo "6) 更新核心      7) 开机自启   8) 关闭 sing-box  9) 刷新公网 IP  0) 返回"
-    read_line "请选择: " choice
+    read_line "请选择: " choice || return 0
     case "$choice" in
       1) act show_info ;; 2) act show_yaml ;; 3) act show_logs ;;
       4) act show_traffic_stats ;; 5) act restart_wizard ;; 6) act update_core_wizard ;;
@@ -1256,7 +1438,7 @@ panel_menu() {
     echo "1) 查看节点      2) 添加节点      3) 修改节点      4) 删除节点"
     echo "5) 落地节点池    6) 用户管理      7) 分流/RuleSet  8) 更新面板"
     echo "9) 卸载          10) 中控连接管理 11) sing-box 管理 0) 退出"
-    read_line "请选择: " choice
+    read_line "请选择: " choice || exit 0
     case "$choice" in
       1) act state_cli list-nodes ;;
       2) act add_node_wizard ;;
@@ -1292,21 +1474,28 @@ install_wizard() {
     local -a init_flags=()
     if ip="$(detect_public_ip 4)"; then ip_ver="ipv4"
     elif ip="$(detect_public_ip 6)"; then ip_ver="ipv6"
+    elif [ "$CLI_YES" = 1 ]; then
+      die "无法自动探测公网 IP，请检查网络或去除 -y 手动输入。"
+    else
+      read_line "未能自动探测公网 IP，请输入服务器公网 IP 或域名: " ip || die "已取消安装。"
+      [ -n "$ip" ] || die "服务器 IP 不能为空。"
+      [[ "$ip" == *:* ]] && ip_ver="ipv6" || ip_ver="ipv4"
     fi
     if [ "$CLI_YES" = 1 ]; then
       init_flags+=(--defaults)
     fi
     loc_info="$(detect_location "$ip")"
     IFS='|' read -r cc flag loc <<<"$loc_info"
-    state_cli init "${init_flags[@]}" --server-ip "$ip" --ip-version "$ip_ver" --country "$cc" --flag "$flag" --loc "$loc" --sni "$sni" || die "初始化 state.db 失败。"
+    state_cli init "${init_flags[@]}" --server-ip "$ip" --ip-version "$ip_ver" --country "$cc" --flag "$flag" --loc "$loc" --sni "$sni" || die "初始化 sb.json 失败。"
   fi
 
-  [ -z "$CLI_VLESS_PORT" ] || state_cli node-add --type vless --port "$CLI_VLESS_PORT" >/dev/null
-  [ -z "$CLI_TUIC_PORT" ] || state_cli node-add --type tuic --port "$CLI_TUIC_PORT" >/dev/null
-  [ -z "$CLI_SS2022_PORT" ] || state_cli node-add --type ss2022 --port "$CLI_SS2022_PORT" >/dev/null
-  [ -z "$CLI_SNELL_PORT" ] || state_cli node-add --type snell --port "$CLI_SNELL_PORT" >/dev/null
+  { [ -z "$CLI_VLESS_PORT" ] || [ "$CLI_VLESS_PORT" = "0" ]; } || state_cli node-add --type vless --port "$CLI_VLESS_PORT" >/dev/null
+  { [ -z "$CLI_TUIC_PORT" ] || [ "$CLI_TUIC_PORT" = "0" ]; } || state_cli node-add --type tuic --port "$CLI_TUIC_PORT" >/dev/null
+  { [ -z "$CLI_SS2022_PORT" ] || [ "$CLI_SS2022_PORT" = "0" ]; } || state_cli node-add --type ss2022 --port "$CLI_SS2022_PORT" >/dev/null
+  { [ -z "$CLI_SNELL_PORT" ] || [ "$CLI_SNELL_PORT" = "0" ]; } || state_cli node-add --type snell --port "$CLI_SNELL_PORT" >/dev/null
 
   config_cli apply --force || die "首次应用配置失败。"
+  sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
   save_self
   install_panel_wrapper
   ok "安装完成！输入 sb 打开管理面板。"
@@ -1325,6 +1514,7 @@ upgrade_action() {
   service_enable || warn "未能自动开启 sing-box 开机自启。"
   config_cli recover || return 1
   config_cli apply || die "升级应用失败，请检查备份 ${UPGRADE_BACKUP}。"
+  sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
   save_self
   install_panel_wrapper
   ok "升级完成。"

@@ -81,7 +81,7 @@ func loadRuntimeFixture(t *testing.T) object {
 func testPaths(t *testing.T) Paths {
 	t.Helper()
 	root := t.TempDir()
-	p := Layout(root, filepath.Join(root, "etc", "sing-box", "state.db"))
+	p := Layout(root, filepath.Join(root, "etc", "sing-box", "sb.json"))
 	for _, dir := range []string{filepath.Dir(p.Core), p.Data, filepath.Dir(p.Info)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)

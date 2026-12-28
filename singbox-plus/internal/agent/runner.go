@@ -273,6 +273,11 @@ func executeJoin(ctx context.Context, cfgPath string, cmd Command, opts Options)
 	}
 
 	agentStatePath := DefaultAgentStatePath()
+	unlock, err := fsutil.AcquireFileLock(ctx, agentStatePath+".lock", 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	cfg := &model.AgentConfig{
 		Protocol:   model.ProtocolVersion,
 		CenterURL:  origin,
@@ -371,7 +376,7 @@ func runDaemon(ctx context.Context, cfgPath string, opts Options) (map[string]an
 	r := newRunner(cfgPath, cfg, st, opts)
 
 	cmdCh := make(chan daemonCmd, 16)
-	cleanupSock, err := startSocketServer(opts.SocketPath, cmdCh)
+	cleanupSock, err := startSocketServer(ctx, opts.SocketPath, cmdCh)
 	if err != nil {
 		r.redactor.Log(opts.Stderr, "socket listen warning: "+err.Error())
 	} else {
@@ -423,7 +428,7 @@ func runDaemon(ctx context.Context, cfgPath string, opts Options) (map[string]an
 	}
 }
 
-func startSocketServer(sockPath string, cmdCh chan<- daemonCmd) (func(), error) {
+func startSocketServer(ctx context.Context, sockPath string, cmdCh chan<- daemonCmd) (func(), error) {
 	if sockPath == "" {
 		return func() {}, nil
 	}
@@ -456,8 +461,19 @@ func startSocketServer(sockPath string, cmdCh chan<- daemonCmd) (func(), error) 
 					return
 				}
 				respCh := make(chan socketResponse, 1)
-				cmdCh <- daemonCmd{req: req, respCh: respCh}
-				resp := <-respCh
+				select {
+				case cmdCh <- daemonCmd{req: req, respCh: respCh}:
+				case <-ctx.Done():
+					raw, _ := json.Marshal(socketResponse{Error: "agent shutting down"})
+					_, _ = c.Write(append(raw, '\n'))
+					return
+				}
+				var resp socketResponse
+				select {
+				case resp = <-respCh:
+				case <-ctx.Done():
+					resp = socketResponse{Error: "agent shutting down"}
+				}
 				raw, _ := json.Marshal(resp)
 				_, _ = c.Write(append(raw, '\n'))
 			}(conn)
@@ -470,15 +486,16 @@ func startSocketServer(sockPath string, cmdCh chan<- daemonCmd) (func(), error) 
 }
 
 type runner struct {
-	cfgPath        string
-	cfg            *model.AgentConfig
-	statePath      string
-	agentStatePath string
-	state          *model.AgentState
-	opts           Options
-	agg            *activity.Aggregator
-	redactor       *Redactor
-	client         *Client
+	cfgPath           string
+	cfg               *model.AgentConfig
+	statePath         string
+	agentStatePath    string
+	state             *model.AgentState
+	opts              Options
+	agg               *activity.Aggregator
+	redactor          *Redactor
+	client            *Client
+	lastErrFromSample bool
 }
 
 func newRunner(cfgPath string, cfg *model.AgentConfig, st *model.AgentState, opts Options) *runner {
@@ -556,8 +573,13 @@ func (r *runner) sampleAndScan(ctx context.Context) {
 		cancel()
 		if statsErr != nil {
 			r.state.LastError = r.redactor.Redact(statsErr.Error())
+			r.lastErrFromSample = true
 			dirty = true
 		} else {
+			if r.lastErrFromSample {
+				r.state.LastError = ""
+				r.lastErrFromSample = false
+			}
 			cur := make(map[string]model.Counter)
 			for _, item := range statsResp.Stat {
 				m := statCounterRe.FindStringSubmatch(item.Name)
@@ -611,6 +633,7 @@ func (r *runner) sampleAndScan(ctx context.Context) {
 		}
 	} else {
 		r.state.LastError = r.redactor.Redact(probeErr.Error())
+		r.lastErrFromSample = true
 		dirty = true
 	}
 
@@ -703,6 +726,7 @@ func (r *runner) syncOnce(ctx context.Context) error {
 			return ErrUnauthorized
 		}
 		r.state.LastError = r.redactor.Redact(err.Error())
+		r.lastErrFromSample = false
 		_ = r.saveState()
 		return err
 	}
@@ -712,6 +736,7 @@ func (r *runner) syncOnce(ctx context.Context) error {
 	r.state.TargetRevision = resp.Revision
 	r.state.LastSyncAt = r.opts.Now().Unix()
 	r.state.LastError = ""
+	r.lastErrFromSample = false
 	if err := r.saveState(); err != nil {
 		return err
 	}
@@ -719,11 +744,13 @@ func (r *runner) syncOnce(ctx context.Context) error {
 	if resp.Revision != r.state.AppliedRevision {
 		if err := r.applyManagedUsers(ctx, resp.Revision, resp.Users); err != nil {
 			r.state.LastError = r.redactor.Redact(err.Error())
+			r.lastErrFromSample = false
 			_ = r.saveState()
 			return err
 		}
 		r.state.AppliedRevision = resp.Revision
 		r.state.LastError = ""
+		r.lastErrFromSample = false
 		if err := r.saveState(); err != nil {
 			return err
 		}

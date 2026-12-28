@@ -65,7 +65,7 @@ func TestE2ECenterAgentFullLifecycle(t *testing.T) {
 	srv.Origin = ts.URL
 	srv.PublicHost = strings.TrimPrefix(ts.URL, "http://")
 
-	// Prepare node TEST_ROOT with local state.db.
+	// Prepare node TEST_ROOT with local sb.json.
 	nodeRoot := t.TempDir()
 	t.Setenv("TEST_ROOT", nodeRoot)
 	statePath := agent.DefaultStatePath()

@@ -45,7 +45,7 @@ func runState(args []string) int {
 	sub := args[0]
 	fs := flag.NewFlagSet("state "+sub, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	statePath := fs.String("state", paths.StateFile(), "state.db path")
+	statePath := fs.String("state", paths.StateFile(), "sb.json path")
 	ctx := context.Background()
 	ops := func() config.StateOps {
 		return config.StateOps{StatePath: *statePath}

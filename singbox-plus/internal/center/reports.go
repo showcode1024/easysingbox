@@ -86,48 +86,59 @@ func (s *Store) Overview() (map[string]any, error) {
 	cutoff := time.Now().Unix() - OnlineSeconds
 	var activeNodes, onlineNodes, pendingNodes, unsyncedNodes, errorNodes int
 	var lastReport int64
-	if rows, err := s.DB.Query("SELECT status,last_seen,revision,applied_revision,last_error FROM nodes"); err == nil {
-		for rows.Next() {
-			var st, lErr string
-			var seen, rev, appRev int64
-			if rows.Scan(&st, &seen, &rev, &appRev, &lErr) == nil {
-				if seen > lastReport {
-					lastReport = seen
+	rows, err := s.DB.Query("SELECT status,last_seen,revision,applied_revision,last_error FROM nodes")
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var st, lErr string
+		var seen, rev, appRev int64
+		if rows.Scan(&st, &seen, &rev, &appRev, &lErr) == nil {
+			if seen > lastReport {
+				lastReport = seen
+			}
+			switch st {
+			case "unjoined":
+				pendingNodes++
+			case "active":
+				activeNodes++
+				if seen >= cutoff {
+					onlineNodes++
 				}
-				switch st {
-				case "unjoined":
-					pendingNodes++
-				case "active":
-					activeNodes++
-					if seen >= cutoff {
-						onlineNodes++
-					}
-					if rev != appRev {
-						unsyncedNodes++
-					}
-					if lErr != "" {
-						errorNodes++
-					}
+				if rev != appRev {
+					unsyncedNodes++
+				}
+				if lErr != "" {
+					errorNodes++
 				}
 			}
 		}
-		_ = rows.Close()
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
 
-	quotas, _ := s.quotaValues(s.DB, offset, "")
+	quotas, err := s.quotaValues(s.DB, offset, "")
+	if err != nil {
+		return nil, err
+	}
 	var totalUsers, enabledUsers int
-	if rows, err := s.DB.Query("SELECT id,enabled FROM users"); err == nil {
-		for rows.Next() {
-			var id string
-			var en int
-			if rows.Scan(&id, &en) == nil {
-				totalUsers++
-				if en != 0 && !quotas[id].QuotaBlocked {
-					enabledUsers++
-				}
+	uRows, err := s.DB.Query("SELECT id,enabled FROM users")
+	if err != nil {
+		return nil, err
+	}
+	for uRows.Next() {
+		var id string
+		var en int
+		if uRows.Scan(&id, &en) == nil {
+			totalUsers++
+			if en != 0 && !quotas[id].QuotaBlocked {
+				enabledUsers++
 			}
 		}
-		_ = rows.Close()
+	}
+	if err := uRows.Close(); err != nil {
+		return nil, err
 	}
 
 	return map[string]any{
@@ -162,19 +173,23 @@ func (s *Store) ListUsers(selectedMonth string) (map[string]any, error) {
 	}
 	type pair struct{ up, down int64 }
 	totals := map[string]pair{}
-	if rows, err := s.DB.Query("SELECT user_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily GROUP BY user_id"); err == nil {
-		for rows.Next() {
-			var uid string
-			var p pair
-			if rows.Scan(&uid, &p.up, &p.down) == nil {
-				totals[uid] = p
-			}
+	tRows, err := s.DB.Query("SELECT user_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily GROUP BY user_id")
+	if err != nil {
+		return nil, err
+	}
+	for tRows.Next() {
+		var uid string
+		var p pair
+		if tRows.Scan(&uid, &p.up, &p.down) == nil {
+			totals[uid] = p
 		}
-		_ = rows.Close()
+	}
+	if err := tRows.Close(); err != nil {
+		return nil, err
 	}
 	todayMap, monthMap := map[string]int64{}, map[string]int64{}
 	periodMap := map[string]pair{}
-	if rows, err := s.DB.Query(
+	pRows, err := s.DB.Query(
 		`SELECT user_id,
 		 COALESCE(SUM(CASE WHEN date=? THEN up+down ELSE 0 END),0),
 		 COALESCE(SUM(CASE WHEN date>=? AND date<? THEN up+down ELSE 0 END),0),
@@ -182,30 +197,41 @@ func (s *Store) ListUsers(selectedMonth string) (map[string]any, error) {
 		 COALESCE(SUM(CASE WHEN date>=? AND date<? THEN down ELSE 0 END),0)
 		 FROM traffic_daily GROUP BY user_id`,
 		todayStr, monthStart, monthEnd, pStart, pEnd, pStart, pEnd,
-	); err == nil {
-		for rows.Next() {
-			var uid string
-			var td, mo, pu, pd int64
-			if rows.Scan(&uid, &td, &mo, &pu, &pd) == nil {
-				todayMap[uid] = td
-				monthMap[uid] = mo
-				periodMap[uid] = pair{pu, pd}
-			}
+	)
+	if err != nil {
+		return nil, err
+	}
+	for pRows.Next() {
+		var uid string
+		var td, mo, pu, pd int64
+		if pRows.Scan(&uid, &td, &mo, &pu, &pd) == nil {
+			todayMap[uid] = td
+			monthMap[uid] = mo
+			periodMap[uid] = pair{pu, pd}
 		}
-		_ = rows.Close()
+	}
+	if err := pRows.Close(); err != nil {
+		return nil, err
 	}
 	assigns := map[string][]map[string]any{}
-	if rows, err := s.DB.Query("SELECT a.user_id,n.id,n.name,n.status,n.revision,n.applied_revision,n.last_seen FROM assignments a JOIN nodes n ON n.id=a.node_id WHERE n.status='active'"); err == nil {
-		for rows.Next() {
-			var uid, nid, nname, st string
-			var rev, appRev, seen int64
-			if rows.Scan(&uid, &nid, &nname, &st, &rev, &appRev, &seen) == nil {
-				assigns[uid] = append(assigns[uid], map[string]any{"id": nid, "name": nname, "status": st, "revision": rev, "applied_revision": appRev, "last_seen": seen})
-			}
-		}
-		_ = rows.Close()
+	aRows, err := s.DB.Query("SELECT a.user_id,n.id,n.name,n.status,n.revision,n.applied_revision,n.last_seen FROM assignments a JOIN nodes n ON n.id=a.node_id WHERE n.status='active'")
+	if err != nil {
+		return nil, err
 	}
-	quotas, _ := s.quotaValues(s.DB, offset, "")
+	for aRows.Next() {
+		var uid, nid, nname, st string
+		var rev, appRev, seen int64
+		if aRows.Scan(&uid, &nid, &nname, &st, &rev, &appRev, &seen) == nil {
+			assigns[uid] = append(assigns[uid], map[string]any{"id": nid, "name": nname, "status": st, "revision": rev, "applied_revision": appRev, "last_seen": seen})
+		}
+	}
+	if err := aRows.Close(); err != nil {
+		return nil, err
+	}
+	quotas, err := s.quotaValues(s.DB, offset, "")
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.DB.Query("SELECT id,name,enabled,created_at,updated_at FROM users ORDER BY name COLLATE NOCASE")
 	if err != nil {
 		return nil, err
@@ -259,14 +285,18 @@ func (s *Store) UserDetail(uid string) (map[string]any, error) {
 		return nil, err
 	}
 	nodeIDs := []string{}
-	if rows, err := s.DB.Query("SELECT a.node_id FROM assignments a JOIN nodes n ON n.id=a.node_id WHERE a.user_id=? AND n.status='active'", uid); err == nil {
-		for rows.Next() {
-			var nid string
-			if rows.Scan(&nid) == nil {
-				nodeIDs = append(nodeIDs, nid)
-			}
+	rows, err := s.DB.Query("SELECT a.node_id FROM assignments a JOIN nodes n ON n.id=a.node_id WHERE a.user_id=? AND n.status='active'", uid)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var nid string
+		if rows.Scan(&nid) == nil {
+			nodeIDs = append(nodeIDs, nid)
 		}
-		_ = rows.Close()
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		"id": uid, "name": name, "uuid": uUUID, "tuic_pass": tuic, "ss2022_pass": ss, "snell_userkey": snell,
@@ -280,27 +310,35 @@ func (s *Store) UserDetail(uid string) (map[string]any, error) {
 func (s *Store) ListNodes() (map[string]any, error) {
 	cutoff := time.Now().Unix() - OnlineSeconds
 	counts := map[string]int{}
-	if rows, err := s.DB.Query("SELECT node_id,COUNT(*) FROM assignments GROUP BY node_id"); err == nil {
-		for rows.Next() {
-			var nid string
-			var c int
-			if rows.Scan(&nid, &c) == nil {
-				counts[nid] = c
-			}
+	cRows, err := s.DB.Query("SELECT node_id,COUNT(*) FROM assignments GROUP BY node_id")
+	if err != nil {
+		return nil, err
+	}
+	for cRows.Next() {
+		var nid string
+		var c int
+		if cRows.Scan(&nid, &c) == nil {
+			counts[nid] = c
 		}
-		_ = rows.Close()
+	}
+	if err := cRows.Close(); err != nil {
+		return nil, err
 	}
 	type pair struct{ up, down int64 }
 	totals := map[string]pair{}
-	if rows, err := s.DB.Query("SELECT node_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily GROUP BY node_id"); err == nil {
-		for rows.Next() {
-			var nid string
-			var p pair
-			if rows.Scan(&nid, &p.up, &p.down) == nil {
-				totals[nid] = p
-			}
+	tRows, err := s.DB.Query("SELECT node_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily GROUP BY node_id")
+	if err != nil {
+		return nil, err
+	}
+	for tRows.Next() {
+		var nid string
+		var p pair
+		if tRows.Scan(&nid, &p.up, &p.down) == nil {
+			totals[nid] = p
 		}
-		_ = rows.Close()
+	}
+	if err := tRows.Close(); err != nil {
+		return nil, err
 	}
 	rows, err := s.DB.Query("SELECT id,name,status,token_hash,hostname,agent_version,inbounds,revision,applied_revision,last_seen,service_running,last_error,created_at,join_expires FROM nodes ORDER BY created_at DESC,id")
 	if err != nil {
@@ -388,15 +426,19 @@ func (s *Store) Traffic(uid, nodeID string, days int, selectedMonth string) (map
 	}
 	type pair struct{ up, down int64 }
 	dayMap := map[string]pair{}
-	if rows, err := s.DB.Query("SELECT date,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily"+rangeWhere+" GROUP BY date", rangeParams...); err == nil {
-		for rows.Next() {
-			var d string
-			var p pair
-			if rows.Scan(&d, &p.up, &p.down) == nil {
-				dayMap[d] = p
-			}
+	dRows, err := s.DB.Query("SELECT date,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily"+rangeWhere+" GROUP BY date", rangeParams...)
+	if err != nil {
+		return nil, err
+	}
+	for dRows.Next() {
+		var d string
+		var p pair
+		if dRows.Scan(&d, &p.up, &p.down) == nil {
+			dayMap[d] = p
 		}
-		_ = rows.Close()
+	}
+	if err := dRows.Close(); err != nil {
+		return nil, err
 	}
 	daily := make([]map[string]any, 0, numDays)
 	var pUp, pDown int64
@@ -413,14 +455,18 @@ func (s *Store) Traffic(uid, nodeID string, days int, selectedMonth string) (map
 		period["total"] = pUp + pDown
 	}
 	names := map[string]string{}
-	if rows, err := s.DB.Query("SELECT id,name FROM nodes"); err == nil {
-		for rows.Next() {
-			var id, n string
-			if rows.Scan(&id, &n) == nil {
-				names[id] = n
-			}
+	nRows, err := s.DB.Query("SELECT id,name FROM nodes")
+	if err != nil {
+		return nil, err
+	}
+	for nRows.Next() {
+		var id, n string
+		if nRows.Scan(&id, &n) == nil {
+			names[id] = n
 		}
-		_ = rows.Close()
+	}
+	if err := nRows.Close(); err != nil {
+		return nil, err
 	}
 	nodeQuery := "SELECT node_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily"
 	nodeParams := params
@@ -436,19 +482,23 @@ func (s *Store) Traffic(uid, nodeID string, days int, selectedMonth string) (map
 		Up, Down, Total int64
 	}
 	var list []nodeEntry
-	if rows, err := s.DB.Query(nodeQuery, nodeParams...); err == nil {
-		for rows.Next() {
-			var nid string
-			var up, down int64
-			if rows.Scan(&nid, &up, &down) == nil {
-				nm := names[nid]
-				if nm == "" {
-					nm = nid
-				}
-				list = append(list, nodeEntry{nid, nm, up, down, up + down})
+	bRows, err := s.DB.Query(nodeQuery, nodeParams...)
+	if err != nil {
+		return nil, err
+	}
+	for bRows.Next() {
+		var nid string
+		var up, down int64
+		if bRows.Scan(&nid, &up, &down) == nil {
+			nm := names[nid]
+			if nm == "" {
+				nm = nid
 			}
+			list = append(list, nodeEntry{nid, nm, up, down, up + down})
 		}
-		_ = rows.Close()
+	}
+	if err := bRows.Close(); err != nil {
+		return nil, err
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Total > list[j].Total })
 	byNode := make([]map[string]any, 0, len(list))
@@ -506,15 +556,19 @@ func (s *Store) Activity(uid, nodeID, search string, days int) (map[string]any, 
 		domParams = append(domParams, search)
 	}
 	dailyMap := map[string]int64{}
-	if rows, err := s.DB.Query("SELECT date,COALESCE(SUM(count),0) FROM activity_daily WHERE "+domWhere+" GROUP BY date", domParams...); err == nil {
-		for rows.Next() {
-			var d string
-			var c int64
-			if rows.Scan(&d, &c) == nil {
-				dailyMap[d] = c
-			}
+	dRows, err := s.DB.Query("SELECT date,COALESCE(SUM(count),0) FROM activity_daily WHERE "+domWhere+" GROUP BY date", domParams...)
+	if err != nil {
+		return nil, err
+	}
+	for dRows.Next() {
+		var d string
+		var c int64
+		if dRows.Scan(&d, &c) == nil {
+			dailyMap[d] = c
 		}
-		_ = rows.Close()
+	}
+	if err := dRows.Close(); err != nil {
+		return nil, err
 	}
 	daily := make([]map[string]any, 0, days)
 	var domainHits int64
@@ -530,32 +584,56 @@ func (s *Store) Activity(uid, nodeID, search string, days int) (map[string]any, 
 	_ = s.DB.QueryRow("SELECT COUNT(DISTINCT value) FROM activity_daily WHERE "+baseWhere+" AND kind='source_ip'", params...).Scan(&uniqueIPs)
 	_ = s.DB.QueryRow("SELECT MAX(date) FROM activity_daily WHERE "+baseWhere, params...).Scan(&lastDate)
 
-	topList := func(where string, args []any) []map[string]any {
+	topList := func(where string, args []any) ([]map[string]any, error) {
 		out := []map[string]any{}
-		if rows, err := s.DB.Query("SELECT value,COALESCE(SUM(count),0) c FROM activity_daily WHERE "+where+" GROUP BY value ORDER BY c DESC,value LIMIT 20", args...); err == nil {
-			for rows.Next() {
-				var v string
-				var c int64
-				if rows.Scan(&v, &c) == nil {
-					out = append(out, map[string]any{"name": v, "count": c})
-				}
-			}
-			_ = rows.Close()
+		rows, err := s.DB.Query("SELECT value,COALESCE(SUM(count),0) c FROM activity_daily WHERE "+where+" GROUP BY value ORDER BY c DESC,value LIMIT 20", args...)
+		if err != nil {
+			return nil, err
 		}
-		return out
+		for rows.Next() {
+			var v string
+			var c int64
+			if rows.Scan(&v, &c) == nil {
+				out = append(out, map[string]any{"name": v, "count": c})
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
-	listNamed := func(table string) []map[string]any {
+	listNamed := func(table string) ([]map[string]any, error) {
 		out := []map[string]any{}
-		if rows, err := s.DB.Query("SELECT id,name FROM " + table + " ORDER BY name COLLATE NOCASE"); err == nil {
-			for rows.Next() {
-				var id, n string
-				if rows.Scan(&id, &n) == nil {
-					out = append(out, map[string]any{"id": id, "name": n})
-				}
-			}
-			_ = rows.Close()
+		rows, err := s.DB.Query("SELECT id,name FROM " + table + " ORDER BY name COLLATE NOCASE")
+		if err != nil {
+			return nil, err
 		}
-		return out
+		for rows.Next() {
+			var id, n string
+			if rows.Scan(&id, &n) == nil {
+				out = append(out, map[string]any{"id": id, "name": n})
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	domains, err := topList(domWhere, domParams)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := topList(baseWhere+" AND kind='source_ip'", params)
+	if err != nil {
+		return nil, err
+	}
+	users, err := listNamed("users")
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := listNamed("nodes")
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		"summary": map[string]any{
@@ -565,10 +643,10 @@ func (s *Store) Activity(uid, nodeID, search string, days int) (map[string]any, 
 			"last_date":      lastDate.String,
 		},
 		"daily":           daily,
-		"domains":         topList(domWhere, domParams),
-		"sources":         topList(baseWhere+" AND kind='source_ip'", params),
-		"users":           listNamed("users"),
-		"nodes":           listNamed("nodes"),
+		"domains":         domains,
+		"sources":         sources,
+		"users":           users,
+		"nodes":           nodes,
 		"days":            days,
 		"retention_days":  ret,
 		"timezone_offset": offset,

@@ -18,7 +18,7 @@ trap cleanup EXIT
 mkdir -p "$root"/{etc/sing-box,usr/local/bin,usr/local/libexec,var/lib/sing-box,var/log/sing-box,run,root}
 cp "$plus" "$root/usr/local/libexec/singbox-plus"
 cp "$core" "$root/usr/local/bin/sing-box"
-state="$root/etc/sing-box/state.db"
+state="$root/etc/sing-box/sb.json"
 conf="$root/etc/sing-box/config.json"
 jq 'del(.routing_rule_sets,.nodes[].block_cn,.nodes[].backup_landing_id) | .nodes[].outbound_type="direct"' tests/fixtures/runtime.json > "$state"
 "$plus" config apply

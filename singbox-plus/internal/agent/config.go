@@ -33,7 +33,7 @@ var (
 // DefaultConfigPath returns the default agent config path (honoring TEST_ROOT).
 func DefaultConfigPath() string { return paths.AgentConfig() }
 
-// DefaultStatePath returns the default sing-box state.db path.
+// DefaultStatePath returns the default sing-box sb.json path.
 func DefaultStatePath() string { return paths.StateFile() }
 
 // DefaultAgentStatePath returns the default agent state.json path.
@@ -149,7 +149,7 @@ type Redactor struct {
 }
 
 // NewRedactor builds a Redactor once from the loaded config, optional local state, and extra secrets.
-// Logging never re-reads state.db.
+// Logging never re-reads sb.json.
 func NewRedactor(cfg *model.AgentConfig, state map[string]any, extra ...string) *Redactor {
 	set := make(map[string]struct{})
 	add := func(s string) {

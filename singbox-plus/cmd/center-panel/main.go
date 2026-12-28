@@ -14,13 +14,17 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"golang.org/x/term"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/center"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
@@ -42,7 +46,7 @@ func run(args []string) int {
 	dataDir := fs.String("data-dir", "/var/lib/singbox-center", "SQLite data directory")
 	host := fs.String("host", "127.0.0.1", "loopback listen address")
 	port := fs.Int("port", 8099, "listen port")
-	origin := fs.String("origin", "https://panel.eulmo.com", "public HTTPS origin URL")
+	origin := fs.String("origin", "", "public HTTPS origin URL (required for serving or --install-service)")
 	updateRepo := fs.String("update-repo", center.DefaultUpdateRepo, "GitHub repo (owner/name) for release updates")
 	initAdmin := fs.String("init-admin", "", "create admin user and exit")
 	resetAdmin := fs.String("reset-admin", "", "reset admin password and exit")
@@ -79,10 +83,18 @@ func run(args []string) int {
 		log.Println("监听端口必须是 1–65535")
 		return 1
 	}
-	cleanOrigin, err := normalizeOrigin(*origin, *dev)
-	if err != nil {
-		log.Println(err)
-		return 1
+	needsOrigin := *initAdmin == "" && *resetAdmin == "" && !*checkOnly
+	var cleanOrigin string
+	if needsOrigin || strings.TrimSpace(*origin) != "" {
+		if strings.TrimSpace(*origin) == "" {
+			log.Println("请通过 --origin 指定完整 HTTPS 公开域名来源。")
+			return 1
+		}
+		cleanOrigin, err = normalizeOrigin(*origin, *dev)
+		if err != nil {
+			log.Println(err)
+			return 1
+		}
 	}
 
 	store, err := center.OpenStore(*dataDir)
@@ -168,7 +180,9 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var restartRequested atomic.Bool
 	srvHandler.OnRestartRequest = func() {
+		restartRequested.Store(true)
 		stop()
 	}
 
@@ -204,6 +218,16 @@ func run(args []string) int {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutCtx)
+		if restartRequested.Load() {
+			if os.Getenv("INVOCATION_ID") == "" && os.Getenv("RC_SVCNAME") == "" {
+				_ = store.Close()
+				if err := reexecSelf(); err != nil {
+					log.Printf("自重启失败，请手动拉起新进程: %v", err)
+					return 1
+				}
+			}
+			log.Println("更新已写入，退出进程等待托管服务重启。")
+		}
 	}
 	return 0
 }
@@ -247,7 +271,49 @@ func readPassword() (string, error) {
 	return string(b1), nil
 }
 
+func hasControlChar(s string) bool {
+	return strings.ContainsAny(s, "\r\n\x00")
+}
+
+func systemdQuote(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	s = strings.ReplaceAll(s, `%`, `%%`)
+	s = strings.ReplaceAll(s, `$`, `$$`)
+	return `"` + s + `"`
+}
+
+func shDoubleQuote(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	s = strings.ReplaceAll(s, `$`, `\$`)
+	s = strings.ReplaceAll(s, "`", "\\`")
+	return `"` + s + `"`
+}
+
+func shSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func systemdUsesUnitStartLimit() bool {
+	out, err := exec.Command("systemctl", "--version").Output()
+	if err != nil {
+		return true
+	}
+	line := strings.SplitN(string(out), "\n", 2)[0]
+	fields := strings.Fields(line)
+	if len(fields) >= 2 {
+		if ver, err := strconv.Atoi(fields[1]); err == nil && ver < 230 {
+			return false
+		}
+	}
+	return true
+}
+
 func installService(dataDir, host string, port int, origin, repo string) error {
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		return errors.New("请使用 root 权限安装服务")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -256,10 +322,27 @@ func installService(dataDir, host string, port int, origin, repo string) error {
 	if err != nil {
 		return err
 	}
-	args := fmt.Sprintf("--data-dir %s --host %s --port %d --origin %s --update-repo %s", absData, host, port, origin, repo)
+	for _, val := range []string{exe, absData, host, origin, repo} {
+		if hasControlChar(val) {
+			return errors.New("服务参数包含非法控制字符")
+		}
+	}
+	portStr := strconv.Itoa(port)
 	if _, err := os.Stat("/run/systemd/system"); err == nil {
-		unit := fmt.Sprintf("[Unit]\nDescription=sing-box center panel\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\nUMask=0077\nExecStart=%s %s\nRestart=always\nRestartSec=5s\nTimeoutStopSec=15s\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target\n", exe, args)
-		if err := os.WriteFile(systemdPath, []byte(unit), 0o644); err != nil {
+		execStart := strings.Join([]string{
+			systemdQuote(exe),
+			"--data-dir", systemdQuote(absData),
+			"--host", systemdQuote(host),
+			"--port", portStr,
+			"--origin", systemdQuote(origin),
+			"--update-repo", systemdQuote(repo),
+		}, " ")
+		unitLimit, svcLimit := "StartLimitIntervalSec=0\n", ""
+		if !systemdUsesUnitStartLimit() {
+			unitLimit, svcLimit = "", "StartLimitInterval=0\n"
+		}
+		unit := fmt.Sprintf("[Unit]\nDescription=sing-box center panel\nAfter=network-online.target\nWants=network-online.target\n%s\n[Service]\nType=simple\nUMask=0077\nExecStart=%s\nRestart=always\nRestartSec=5s\n%sTimeoutStopSec=15s\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target\n", unitLimit, execStart, svcLimit)
+		if err := fsutil.AtomicWrite(systemdPath, []byte(unit), 0o644, -1); err != nil {
 			return err
 		}
 		if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
@@ -268,8 +351,15 @@ func installService(dataDir, host string, port int, origin, repo string) error {
 		return exec.Command("systemctl", "enable", "--now", serviceName).Run()
 	}
 	if _, err := exec.LookPath("rc-service"); err == nil {
-		script := fmt.Sprintf("#!/sbin/openrc-run\ndescription=\"sing-box center panel\"\nsupervisor=\"supervise-daemon\"\nrespawn_delay=5\nrespawn_max=0\ncommand=\"%s\"\ncommand_args=\"%s\"\npidfile=\"/run/%s.pid\"\numask=\"0077\"\ndepend() { need net; after firewall; }\n", exe, args, serviceName)
-		if err := os.WriteFile(openrcPath, []byte(script), 0o755); err != nil {
+		cmdArgs := strings.Join([]string{
+			"--data-dir", shSingleQuote(absData),
+			"--host", shSingleQuote(host),
+			"--port", portStr,
+			"--origin", shSingleQuote(origin),
+			"--update-repo", shSingleQuote(repo),
+		}, " ")
+		script := fmt.Sprintf("#!/sbin/openrc-run\ndescription=\"sing-box center panel\"\nsupervisor=\"supervise-daemon\"\nrespawn_delay=5\nrespawn_max=0\ncommand=%s\ncommand_args=%s\npidfile=\"/run/%s.pid\"\numask=\"0077\"\ndepend() { need net; after firewall; }\n", shDoubleQuote(exe), shDoubleQuote(cmdArgs), serviceName)
+		if err := fsutil.AtomicWrite(openrcPath, []byte(script), 0o755, -1); err != nil {
 			return err
 		}
 		_ = exec.Command("rc-update", "add", serviceName, "default").Run()

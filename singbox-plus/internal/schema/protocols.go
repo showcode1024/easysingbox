@@ -67,7 +67,7 @@ func SecretKeys() []string {
 	return keys
 }
 
-// ValidateUsers validates a slice of user objects from state.db and checks uniqueness.
+// ValidateUsers validates a slice of user objects from sb.json and checks uniqueness.
 func ValidateUsers(raw any, requireID bool) error {
 	slice, ok := raw.([]any)
 	if !ok {

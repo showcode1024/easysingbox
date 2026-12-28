@@ -38,7 +38,7 @@ var (
 	intervalRe   = regexp.MustCompile(`^[1-9][0-9]*[smhd]$`)
 )
 
-// StateOps performs locked, validated CRUD operations against state.db.
+// StateOps performs locked, validated CRUD operations against sb.json.
 type StateOps struct {
 	StatePath string
 	NewMgr    func(statePath string) Manager
@@ -144,7 +144,7 @@ func randomRealityKeypair() (priv, pub string, err error) {
 		base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()), nil
 }
 
-// Init creates an initial valid state.db.
+// Init creates an initial valid sb.json.
 func (o StateOps) Init(ctx context.Context, opts InitOptions) (object, error) {
 	if opts.ServerIP != "" {
 		if err := schema.ValidateHost(opts.ServerIP); err != nil {
@@ -251,7 +251,7 @@ func (o StateOps) Init(ctx context.Context, opts InitOptions) (object, error) {
 	return st, nil
 }
 
-// Validate checks state.db structural integrity and cross-references.
+// Validate checks sb.json structural integrity and cross-references.
 func (o StateOps) Validate() error {
 	st, err := o.read()
 	if err != nil {
@@ -323,7 +323,7 @@ func checkPortInState(st object, p int, proto, ignoreTag string) error {
 	return nil
 }
 
-// CheckPort checks whether port is available for proto inside state.db.
+// CheckPort checks whether port is available for proto inside sb.json.
 func (o StateOps) CheckPort(p int, proto, ignoreTag string) error {
 	st, err := o.read()
 	if err != nil {
@@ -335,7 +335,7 @@ func (o StateOps) CheckPort(p int, proto, ignoreTag string) error {
 	return checkPortInState(st, p, proto, ignoreTag)
 }
 
-// NextPort finds the first unused port >= start for proto inside state.db.
+// NextPort finds the first unused port >= start for proto inside sb.json.
 func (o StateOps) NextPort(start int, proto string) (int, error) {
 	if start < paths.MinNodePort {
 		start = paths.MinNodePort
@@ -348,6 +348,11 @@ func (o StateOps) NextPort(start int, proto string) (int, error) {
 		st = object{}
 	}
 	for p := start; p <= 65535; p++ {
+		if checkPortInState(st, p, proto, "") == nil {
+			return p, nil
+		}
+	}
+	for p := paths.MinNodePort; p < start; p++ {
 		if checkPortInState(st, p, proto, "") == nil {
 			return p, nil
 		}
@@ -463,9 +468,6 @@ func (o StateOps) NodeAdd(ctx context.Context, opts NodeAddOptions) (object, err
 	if opts.Type == "snell" {
 		psk := opts.PSK
 		if psk == "" {
-			psk = str(st, "snell_psk")
-		}
-		if psk == "" {
 			psk, err = randomSnellKey()
 			if err != nil {
 				return nil, err
@@ -544,6 +546,9 @@ func (o StateOps) NodeEdit(ctx context.Context, opts NodeEditOptions) error {
 		st["ss2022_pass"] = opts.SS2022Key
 	}
 	if opts.BlockCN != nil {
+		if kind != "ss2022" {
+			return fmt.Errorf("仅 SS-2022 节点支持禁 CN 选项")
+		}
 		if *opts.BlockCN {
 			node["block_cn"] = true
 		} else {
@@ -622,7 +627,7 @@ func landingToMap(c landingpkg.Config, id, display string) object {
 	return m
 }
 
-// LandingAdd validates a JSON landing payload and adds it to state.db (no restart needed until referenced).
+// LandingAdd validates a JSON landing payload and adds it to sb.json (no restart needed until referenced).
 func (o StateOps) LandingAdd(ctx context.Context, rawJSON []byte, display string) (object, error) {
 	cfg, err := landingpkg.NormalizeJSON(rawJSON)
 	if err != nil {
