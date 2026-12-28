@@ -5,7 +5,7 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.4"
+VERSION="2026.12.29.5"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
@@ -87,7 +87,12 @@ ok() { echo -e "${C_GREEN}✅ $*${C_RESET}"; }
 warn() { echo -e "${C_YELLOW}⚠️  $*${C_RESET}" >&2; }
 err() { echo -e "${C_RED}❌ $*${C_RESET}" >&2; }
 info() { echo -e "${C_BLUE}ℹ️  $*${C_RESET}"; }
-step() { echo; echo -e "${C_BOLD}== $* ==${C_RESET}"; }
+step() {
+  echo
+  echo -e "${C_BOLD}==============================${C_RESET}"
+  echo -e "${C_BOLD}$*${C_RESET}"
+  echo -e "${C_BOLD}==============================${C_RESET}"
+}
 die() { err "$*"; exit 1; }
 pause() { echo; read -rp "按回车返回..." _ || true; }
 
@@ -918,6 +923,7 @@ create_landing_inline() {
 
 add_node_wizard() {
   need_state
+  step "添加节点"
   local t_choice kind port out_choice landing_id="" backup_id="" psk="" block_cn=""
   local -a flags=()
   echo "1) VLESS Reality"
@@ -960,6 +966,7 @@ add_node_wizard() {
 
 modify_node_wizard() {
   need_state
+  step "修改节点"
   local count idx port sni out_mode lid bak psk ss_key block_cn node_type cur_out
   local -a flags=()
   count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
@@ -1009,6 +1016,7 @@ modify_node_wizard() {
 
 delete_node_wizard() {
   need_state
+  step "删除节点"
   state_cli list-nodes
   local idx
   read_line "输入要删除的节点序号（多个用逗号分隔，0 取消）: " idx || return $?
@@ -1161,6 +1169,7 @@ routing_menu() {
 
 refresh_ip_wizard() {
   need_state
+  step "刷新配置 IP"
   local ip_ver="ipv4" ip="" loc_info cc flag loc
   read_line "选择 IP 版本 1) IPv4  2) IPv6 [1]: " ip_ver
   case "$ip_ver" in
@@ -1330,6 +1339,7 @@ update_panel_wizard() {
 }
 
 uninstall_all() {
+  step "卸载 sing-box"
   local mode
   echo "1) 彻底删除全部配置与程序"
   echo "2) 仅移除程序（保留配置与数据）"
@@ -1426,6 +1436,7 @@ agent_detach_wizard() {
 central_management_menu() {
   local snapshot mode choice
   while true; do
+    step "中控连接管理"
     snapshot="$(agent_cli status)" || { err "无法读取状态。"; return 1; }
     mode="$(jq -r .management <<<"$snapshot")"
     agent_status_wizard "$snapshot"
