@@ -3,13 +3,12 @@
 ## 📦 快速安装
 
 ### 1. 默认极速安装（推荐）
-指定端口并使用预设默认参数（默认 `41454` 端口；如需同时开启 SS-2022 / Snell v6 可附带 `ss2022=端口`、`snell=端口`）：
+指定端口并使用预设默认参数（如需同时开启 SS-2022 / Snell v6 可附带 `ss2022=端口`、`snell=端口`）：
 ```bash
 curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox.sh && bash install-singbox.sh vless=41454 tuic=41454 -y
 ```
 
 ### 2. 仅安装核心与面板（按需在面板建节点）
-不带节点参数执行，将安装 `sing-box` 并初始化基础密钥，随后通过 `sb` 面板按需添加节点与落地：
 ```bash
 curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox.sh && bash install-singbox.sh
 ```
@@ -18,108 +17,86 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
 
 | 参数名称 | 示例值 | 说明 |
 | :--- | :--- | :--- |
-| `vless` | `vless=41454` | 指定 VLESS Reality 节点端口（`10000-65535`，`0` 或不填表示不创建）。低于 `10000` 会直接报错退出。 |
-| `tuic` | `tuic=41454` | 指定 TUIC v5 节点端口（`10000-65535`，`0` 或不填表示不创建）。低于 `10000` 会直接报错退出。 |
-| `ss2022` | `ss2022=41455` | 指定 Shadowsocks 2022（`2022-blake3-aes-128-gcm`，TCP+UDP，不可与 VLESS/TUIC/Snell 复用端口）节点端口（`10000-65535`，`0` 或不填表示不创建）。 |
-| `snell` | `snell=41456` | 指定 Snell v6（TCP，固定 `mode: default`，可与 TUIC UDP 复用端口，不可与 VLESS/SS-2022 复用）节点端口（`10000-65535`，`0` 或不填表示不创建）。 |
-| `-y` / `--yes` | `-y` | **静默模式**：使用预设默认 UUID、Reality 密钥、SS-2022 密钥、Snell v6 PSK 与 SNI，跳过交互提问。不加 `-y` 时会询问是否全新生成随机密钥。 |
+| `vless` | `vless=41454` | 指定 VLESS Reality 节点端口（`10000-65535`）。 |
+| `tuic` | `tuic=41454` | 指定 TUIC v5 节点端口（`10000-65535`）。 |
+| `ss2022` | `ss2022=41455` | 指定 Shadowsocks 2022（`2022-blake3-aes-128-gcm`，TCP+UDP，不可复用端口）节点端口（`10000-65535`）。 |
+| `snell` | `snell=41456` | 指定 Snell v6（TCP，固定 `mode: default`，可与 TUIC UDP 复用端口）节点端口（`10000-65535`）。 |
+| `-y` / `--yes` | `-y` | 静默使用预设默认密钥与 SNI，跳过交互提问。 |
 
-> 已存在有效的 `/etc/sing-box/state.db` 时，重新运行安装脚本会自动沿用其中的密钥、节点、落地池与分流配置，不会覆盖。
+> 已存在有效的 `/etc/sing-box/state.db` 时，重新运行安装脚本会自动沿用，不会覆盖。
 
 ---
 
-## ✨ 核心特性
+## ✨ 架构与特性
 
-基于自编译 `sing-box`（内置 `with_quic` / `with_utls` / `with_clash_api` / `with_v2ray_api`）与单文件 Go 辅助工具 `singbox-plus` 的轻量部署与管理脚本，支持单机独立运行，也支持按需接入 [center-panel.py](center-panel.py) 网页中控。
+全仓库采用**单一 Go 模块（`singbox-plus/`）**，编译产出两个纯静态 Linux 二进制（`CGO_ENABLED=0`，无动态链接依赖）：
 
-- **入站协议**：VLESS Reality (TCP) + TUIC v5 (UDP)（支持同端口 TCP/UDP 复用、多用户独立 UUID / TUIC 密码）+ **Shadowsocks 2022**（`2022-blake3-aes-128-gcm`，TCP+UDP，统一多用户体系，客户端密码为 `serverKey:userKey`，支持直出 / 落地中转 / 主备切换、中控同步/订阅与统计，并可在「修改节点」中按节点开启路由层**禁 CN 源 IP**）+ **Snell v6**（TCP，固定 `mode: default`，可与 TUIC UDP 复用端口，统一多用户体系，每节点独立 PSK、每人独立 `userkey`，支持直出 / 落地中转 / 主备切换、中控同步/订阅与统计）。
-- **独立落地节点池**：支持 **VLESS Reality**、**TUIC v5**、**SOCKS5**（免密 / 账密认证）、**Shadowsocks**（AEAD / SS-2022），支持手动配置或直接粘贴分享链接（`vless://`、`tuic://`、`socks5://`、`socks://`、`ss://`）由 `singbox-plus parse-landing` 自动识别解析。
-- **主备落地自动切换**：中转节点可配置主落地 + 备用落地，通过独立守护服务 `singbox-failover`（`singbox-plus failover`）持续探测，主落地故障自动切备，恢复后自动回切。
-- **分流与流量统计**：支持域名直连 / 屏蔽及 sing-box Rule Set（JSON / SRS）；由 `singbox-plus stats` 直连本机 V2Ray API 实时按用户、按节点查看流量，无需额外安装 `grpcurl`。
-- **可选网页中控**：通过单文件 [center-panel.py](center-panel.py)（纯 Python 标准库 + SQLite）提供多节点统一用户管理、配额控制、订阅导出与行为日志审计。
-- **安全与轻量**：所有配置均先经 `sing-box check` 校验再原子替换，失败自动回滚；`sing-box` 日志输出统一由 `singbox-plus wrap` 托管并执行不可变分片轮转（单片 4 MiB，保留 2 个历史分片 + 1 个当前文件，上限约 12 MiB），无 `copytruncate` 竞态，也无需定时裁剪任务。
-- **全节点零 Python 依赖**：无论是单机模式还是中控托管模式，节点端均不依赖 Python 与 `grpcurl`——日志轮转、落地链接解析、主备切换、流量统计与中控 Agent（内置 `bbolt` 账本）全部由单一静态 Go 二进制 `/usr/local/libexec/singbox-plus` 原生提供，原生兼容 CentOS 7+、Debian 10+、Ubuntu 20.04+、Rocky/AlmaLinux、Alpine 3.16+ 与 Docker/LXC（Python 3.9+ 仅部署在独立管理机的 `center-panel.py` 端需要）。
+1. **`singbox-plus`**（节点端辅助工具，**不含 SQLite**）：
+   - `wrap`：不可变分片日志轮转（4 MiB × 保留 2 个历史分片）；
+   - `stats`：零依赖 h2c gRPC V2Ray StatsService 查询；
+   - `parse-landing`：落地分享链接（VLESS Reality / TUIC v5 / SOCKS5 / Shadowsocks）规范化解析；
+   - `failover`：主备落地自动故障切换与回切；
+   - `config`：`state.db` 渲染、导出、`sing-box check` 校验、原子提交与 `.recovery` 回滚；
+   - `state`：节点 / 落地 / 用户 / 分流域名 / Rule Set / 展示 IP 的强类型 CRUD 与中文表格输出；
+   - `agent`：Protocol v2 轻量中控客户端（60s 单循环采样与同步、幂等 `report_id` 防双计、纯内存域名/来源 IP 每日计数聚合、`401` 自动解绑回归单机）。
+2. **`center-panel`**（可选网页中控，纯 Go + `modernc.org/sqlite` + `//go:embed`）：
+   - 单文件静态二进制，内置网页界面与 9 张表精简 SQLite Schema（`admins`, `sessions`, `settings`, `nodes`, `users`, `assignments`, `traffic_daily`, `activity_daily`, `audit`）；
+   - 仅保留 2 个 Agent 接口：`POST /api/agent/join` 与 `POST /api/agent/sync`；
+   - 使用 `desired_hash` 变更驱动 `revision`，自动处理新增/禁用/超配额/跨月恢复；
+   - 行为分析按天保留（默认 30 天，可调 1–90 天），展示每日访问趋势、域名 Top 与来源 IP Top；流量按天保留 180 天；
+   - 在线更新使用 GitHub Release + `SHA256SUMS` 严格校验与空库 `--check` 自检。
+3. **`install-singbox.sh`**（轻量交互壳）：
+   - 仅负责依赖安装、systemd/OpenRC 服务管理、升级备份（保留最近 3 份）与菜单输入，全部状态校验与 CRUD 均委托给 `singbox-plus state`。
 
 ---
 
 ## 🛠️ 管理面板快捷呼出
 
-安装完成后，在服务器终端任意路径输入 **`sb`** 即可调出管理控制台：
-
 ```bash
 sb
 ```
 
-### 🖥️ 控制台界面预览
 ```text
-==============================
- sing-box 管理面板
-==============================
-运行状态: ● 运行中  |  版本: v1.14.3  |  内存占用: 24.5 MB
-监听端口: ● 正常
-
-序号  节点名                        端口    出口
-----  ----------------------------  ------  -----------------------------------------
-1     🇯🇵日本-vless                  20001   直出
-2     🇯🇵日本-tuic5                  20002   直出
-3     🇯🇵日本-ss2022 [禁CN]          20003   直出
-4     🇯🇵日本-snell6                 20004   直出
-5     🇯🇵日本-vless转socks5-🇺🇸美国   20005   🇺🇸美国：1.2.3.4 / 备 🇸🇬新加坡：5.6.7.8
-6     🇯🇵日本-vless转ss-🇸🇬新加坡     20006   🇸🇬新加坡：5.6.7.8
-
-1)  查看节点直链
-2)  查看 Clash YAML
-3)  添加节点
-4)  删除节点
-5)  修改节点
-6)  落地管理
-7)  用户管理
-8)  流量统计
-9)  分流管理
-10) 中控连接管理
-11) sing-box 管理
-0)  退出
-==============================
+=== sing-box 管理面板 ===
+1) 查看节点      2) 添加节点      3) 修改节点      4) 删除节点
+5) 落地节点池    6) 用户管理      7) 分流/RuleSet  8) 更新面板
+9) 卸载          10) 中控连接管理 11) sing-box 管理 0) 退出
 ```
 
-> `11) sing-box 管理` 内包含：查看 sing-box 日志、重启 sing-box、关闭 sing-box、刷新配置 IP、更新 sing-box 内核、更新面板、开机自启（含崩溃自动拉起）、卸载 sing-box。
-
 ---
 
-## 🌐 落地节点池支持的协议
+## 🎛️ 可选网页中控部署（`center-panel`）
 
-在主菜单选择 **`6) 落地管理` → `1) 添加落地节点`**，支持直接粘贴分享链接或手动输入配置：
-
-| 落地协议 | 支持的分享链接格式 | 关键特性 |
-| :--- | :--- | :--- |
-| **VLESS Reality** | `vless://...` | TCP + `xtls-rprx-vision` + Reality，支持自定义指纹与 ShortID |
-| **TUIC v5** | `tuic://...` | QUIC/UDP，支持 `bbr`/`cubic`/`new_reno`、ALPN、自签证书跳过校验与 `udp_over_stream` |
-| **SOCKS5** | `socks5://` / `socks5h://` / `socks://` | 支持无认证与用户名+密码认证，兼容 Shadowrocket / v2rayN 的 `socks://<base64>@host:port` 格式 |
-| **Shadowsocks** | `ss://...` | 支持 SIP002、SS-2022（单用户与多用户 `serverKey:userKey`）、旧版整串 Base64；支持 `2022-blake3-*` / `aes-*-gcm` / `chacha20-ietf-poly1305` / `xchacha20-ietf-poly1305` / `none` |
-
----
-
-## 🎛️ 可选网页中控（`center-panel.py`）
-
-如需集中管理多台节点的用户、流量配额、订阅与行为日志，可在独立管理机部署 [center-panel.py](center-panel.py)（仅监听本机回环地址，由 Nginx 反向代理提供 HTTPS）：
+从 GitHub Release 下载对应架构的 `center-panel-<ver>-linux-<arch>.tar.gz` 并解压至 `/usr/local/bin/center-panel`（仅监听本机回环地址，由 Nginx 反向代理提供 HTTPS）：
 
 ```bash
-# 首次初始化管理员（密码至少 12 位）
-python3 center-panel.py --init-admin admin --data-dir /var/lib/singbox-center
+# 首次初始化管理员（密码至少 12 位；支持 ADMIN_PASSWORD 环境变量或无回显交互输入）
+center-panel --init-admin admin --data-dir /var/lib/singbox-center
 
 # 启动服务（默认 127.0.0.1:8099）
-python3 center-panel.py --data-dir /var/lib/singbox-center --origin https://panel.example.com
+center-panel --data-dir /var/lib/singbox-center --origin https://panel.example.com
 
-# 自动配置 Systemd / OpenRC 开机自启与崩溃自动拉起并立即启动（需 root）
-python3 center-panel.py --install-service --data-dir /var/lib/singbox-center --origin https://panel.example.com
+# 数据库与管理员自检（无管理员退出码 3）
+center-panel --check --data-dir /var/lib/singbox-center
 
-# 移除中控开机自启服务（保留数据目录）
-python3 center-panel.py --uninstall-service
+# 自动配置 systemd / OpenRC 开机自启与崩溃拉起（需 root）
+center-panel --install-service --data-dir /var/lib/singbox-center --origin https://panel.example.com
+
+# 移除开机自启服务（保留数据目录）
+center-panel --uninstall-service
 ```
 
-> 节点侧（`sing-box`、`singbox-failover`、`singbox-agent`）同样自动配置 `systemd`（`Restart=always`/`on-failure` + `RestartSec=5s`，兼容 CentOS 7 systemd 219）或 OpenRC `supervise-daemon`（`respawn_delay=5`、`respawn_max=0`）实现开机自启与崩溃自动拉起；可随时在 `sb` → `11) sing-box 管理` → `7) 开机自启（含崩溃拉起）` 中查看状态、一键修复开启或关闭。
+### 源码构建
+```bash
+cd singbox-plus
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o singbox-plus ./cmd/singbox-plus
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o center-panel ./cmd/center-panel
+```
 
-在网页中控新增服务器获取一次性接入码后，于节点终端执行 `sb` → `10) 中控连接管理` → `1) HTTPS 连接中控` 粘贴 `HTTPS地址|接入码` 即可自动完成接入。
+### 节点接入中控
+在网页中控新增服务器获得一次性接入码后，在节点执行 `sb` → `10) 中控连接管理` → `1) HTTPS 连接中控`，粘贴 `HTTPS地址|接入码`，选择是否导入本机现有用户即可完成接入。
+
+> **协议说明**：本版使用 `PROTOCOL = 2` 与 9 张表精简结构，不兼容旧版 v1 Agent 与旧版 `bbolt` 账本。升级后请同时更新中控与节点并重新接入。
 
 ---
 
@@ -128,31 +105,23 @@ python3 center-panel.py --uninstall-service
 | 路径 | 说明 |
 | :--- | :--- |
 | `/usr/local/bin/sb` | 管理面板快捷入口命令 |
-| `/usr/local/libexec/singbox-plus` | 单文件静态 Go 辅助工具（日志轮转 `wrap`、流量统计 `stats`、落地链接解析 `parse-landing`、主备切换 `failover`、可选中控 `agent`） |
-| `/etc/sing-box/config.json` | sing-box 服务端核心运行配置（日志输出至 stdout，由 `singbox-plus wrap` 托管） |
-| `/etc/sing-box/state.db` | 节点、落地池、用户及分流状态持久化存储库（JSON 格式，权限 `600`） |
-| `/etc/sing-box/cert/` | TUIC v5 自签证书存放目录（基于 EC `prime256v1`） |
-| `/var/log/sing-box/` | sing-box 不可变分片日志目录（`sing-box.log` 及历史分片 `sing-box.<时间戳>-<序号>.log`，默认 4 MiB × 保留 2 个历史分片） |
-| `/var/lib/singbox-failover/status.json` | 主备落地故障切换状态文件（仅在配置备用落地时由 `singbox-plus failover` 更新） |
-| `/var/lib/singbox-agent/` | 可选中控 Agent 本地 `bbolt` 流量账本与行为缓存目录（仅在接入中控时创建） |
+| `/usr/local/libexec/singbox-plus` | 节点端纯静态 Go 辅助工具（无 SQLite 依赖） |
+| `/usr/local/bin/center-panel` | 可选网页中控纯静态 Go 二进制（独立管理机部署） |
+| `/etc/sing-box/config.json` | sing-box 服务端核心运行配置 |
+| `/etc/sing-box/state.db` | 节点、落地池、用户与分流状态（JSON，权限 `600`） |
+| `/etc/sing-box/cert/` | TUIC v5 自签证书目录 |
+| `/var/log/sing-box/` | sing-box 不可变分片日志目录 |
+| `/var/lib/singbox-failover/status.json` | 主备落地故障切换状态文件 |
+| `/var/lib/singbox-agent/state.json` | 可选中控 Agent 状态与待上报缓存（权限 `600`） |
+| `/etc/singbox-agent/config.json` | 可选中控 Agent 绑定配置（权限 `600`） |
+| `/var/lib/singbox-center/center.db` | 中控 SQLite 数据库（独立管理机） |
 | `/root/singbox-node-info.txt` | 节点直链及参数信息汇总 |
 | `/root/singbox-nodes.yaml` | 预生成的 Clash YAML 代理配置文件 |
 
 ---
 
-## ⚙️ 系统兼容性
+## ⚙️ 系统兼容性与注意事项
 
-| 操作系统 / 发行版 | 支持状态 | 进程管理器 |
-| :--- | :---: | :---: |
-| **Debian 10+ / Ubuntu 20.04+** | ✅ 完全支持 | `systemd` |
-| **CentOS 7+ / Rocky / AlmaLinux** | ✅ 完全支持 | `systemd` |
-| **Alpine Linux (3.16+)** | ✅ 完全支持 | `OpenRC` / `nohup` |
-| **Docker / LXC 极简容器环境** | ✅ 完全支持 | `nohup` 自动兜底守护 |
-
----
-
-## ⚠️ 注意事项
-
-1. **防火墙放行**：如果服务器开启了防火墙（如 `ufw`、`firewalld` 或云厂商安全组），请务必在控制台放行对应的 TCP / UDP 端口。
-2. **端口预留**：本机回环端口 `127.0.0.1:41453`（V2Ray API）和 `127.0.0.1:41452`（主备切换 Clash API）仅监听回环地址，不对外开放。
-3. **最低配置**：最低内存要求 128 MB。节点端（无论是单机模式还是中控托管模式）均无需安装 Python 与 `grpcurl`；Python 3.9+ 仅独立管理机部署 [center-panel.py](center-panel.py) 时需要。
+- **系统支持**：Debian 10+ / Ubuntu 20.04+ / CentOS 7+ / Rocky / AlmaLinux / Alpine 3.16+ / Docker / LXC。
+- **端口预留**：`127.0.0.1:41453`（V2Ray Stats API）和 `127.0.0.1:41452`（主备切换 Clash API）仅监听回环地址。
+- **全链路零 Python 依赖**：节点端与中控端均无需 Python 或 `grpcurl`。

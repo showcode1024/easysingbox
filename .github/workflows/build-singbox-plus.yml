@@ -1,10 +1,10 @@
-name: Build singbox-plus
+name: Build singbox-plus and center-panel
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.1.0; required when publish=true)'
+        description: 'Release version (e.g. 0.2.0; required when publish=true)'
         required: false
         default: ''
         type: string
@@ -18,12 +18,13 @@ on:
       - main
     tags:
       - 'singbox-plus-v*'
+      - 'center-panel-v*'
 
 permissions:
   contents: read
 
 concurrency:
-  group: singbox-plus-${{ github.ref }}
+  group: go-releases-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -50,13 +51,15 @@ jobs:
           tag=""
           version=""
 
-          if [[ "$REF_TYPE" == "tag" && "$REF_NAME" == singbox-plus-v* ]]; then
+          if [[ "$REF_TYPE" == "tag" && ( "$REF_NAME" == singbox-plus-v* || "$REF_NAME" == center-panel-v* ) ]]; then
             tag="$REF_NAME"
             version="${tag#singbox-plus-v}"
+            version="${version#center-panel-v}"
             should_release="true"
           elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             if [[ -n "$INPUT_VERSION" ]]; then
               version="${INPUT_VERSION#singbox-plus-v}"
+              version="${version#center-panel-v}"
               version="${version#v}"
               tag="singbox-plus-v${version}"
             else
@@ -95,7 +98,17 @@ jobs:
           go-version-file: singbox-plus/go.mod
           cache-dependency-path: singbox-plus/go.sum
 
-      - name: Run unit tests with race detector
+      - name: Verify singbox-plus has no sqlite dependency
+        working-directory: singbox-plus
+        shell: bash
+        run: |
+          set -euo pipefail
+          if go list -deps ./cmd/singbox-plus | grep -qE 'sqlite|internal/center'; then
+            echo 'cmd/singbox-plus must not import sqlite or internal/center' >&2
+            exit 1
+          fi
+
+      - name: Run unit and E2E tests with race detector
         working-directory: singbox-plus
         shell: bash
         run: |
@@ -125,7 +138,7 @@ jobs:
           go-version-file: singbox-plus/go.mod
           cache-dependency-path: singbox-plus/go.sum
 
-      - name: Build static Linux binary
+      - name: Build static Linux binaries
         working-directory: singbox-plus
         shell: bash
         env:
@@ -139,54 +152,67 @@ jobs:
           go build -trimpath -buildvcs=false \
             -ldflags "-X main.Version=${VERSION} -s -w -buildid=" \
             -o ../out/singbox-plus ./cmd/singbox-plus
+          go build -trimpath -buildvcs=false \
+            -ldflags "-X main.Version=${VERSION} -s -w -buildid=" \
+            -o ../out/center-panel ./cmd/center-panel
 
       - name: Verify static linking
         shell: bash
         run: |
           set -euo pipefail
-          go version -m out/singbox-plus | tee out/build-info.txt
-          if readelf -l out/singbox-plus | grep -q 'INTERP'; then
-            echo 'Unexpected ELF dynamic interpreter; binary is not fully static.' >&2
-            exit 1
-          fi
+          for bin in out/singbox-plus out/center-panel; do
+            if readelf -l "$bin" | grep -q 'INTERP'; then
+              echo "Unexpected ELF dynamic interpreter in $bin" >&2
+              exit 1
+            fi
+          done
 
-      - name: Smoke-test binary on amd64
+      - name: Smoke-test binaries on amd64
         if: matrix.name == 'amd64'
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          out/singbox-plus version | tee out/version.txt
-          grep -Fxq "singbox-plus ${VERSION}" out/version.txt
+          out/singbox-plus version | grep -Fxq "singbox-plus ${VERSION}"
+          out/center-panel --version | grep -Fxq "center-panel ${VERSION}"
 
           parsed="$(printf '%s\n' \
             'vless://550e8400-e29b-41d4-a716-446655440000@203.0.113.10:443?type=tcp&security=reality&pbk=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA&fp=chrome&sni=www.example.com&sid=aabb&spx=%2F&flow=xtls-rprx-vision&packetEncoding=xudp' \
             | out/singbox-plus parse-landing)"
-          echo "$parsed"
           printf '%s\n' "$parsed" | out/singbox-plus parse-landing --json >/dev/null
 
           agent_status="$(out/singbox-plus agent status --config /tmp/nonexistent-singbox-agent.json)"
-          echo "$agent_status"
           grep -F '"configured":false' <<< "$agent_status"
           grep -F '"status":"standalone"' <<< "$agent_status"
 
-      - name: Package tar.gz
+          tmp_data="$(mktemp -d)"
+          set +e
+          out/center-panel --check --data-dir "$tmp_data"
+          check_rc=$?
+          set -e
+          test "$check_rc" -eq 3
+          rm -rf "$tmp_data"
+
+      - name: Package tar.gz archives
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           ARCH_NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
-          folder="singbox-plus-${VERSION}-linux-${ARCH_NAME}"
-          mkdir -p "pkg/$folder" dist
-          install -m 755 out/singbox-plus "pkg/$folder/singbox-plus"
-          tar -C pkg -czf "dist/${folder}.tar.gz" "$folder"
+          mkdir -p dist
+          for bin in singbox-plus center-panel; do
+            folder="${bin}-${VERSION}-linux-${ARCH_NAME}"
+            mkdir -p "pkg/$folder"
+            install -m 755 "out/${bin}" "pkg/${folder}/${bin}"
+            tar -C pkg -czf "dist/${folder}.tar.gz" "$folder"
+          done
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: singbox-plus-${{ matrix.name }}
+          name: binaries-${{ matrix.name }}
           path: dist/*.tar.gz
           if-no-files-found: error
           retention-days: 7
@@ -201,7 +227,7 @@ jobs:
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: singbox-plus-*
+          pattern: binaries-*
           path: dist
           merge-multiple: true
 
@@ -211,7 +237,7 @@ jobs:
           set -euo pipefail
           cd dist
           count="$(find . -maxdepth 1 -name '*.tar.gz' -type f | wc -l)"
-          test "$count" -eq 2
+          test "$count" -eq 4
           sha256sum ./*.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
@@ -220,14 +246,15 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: singbox-plus ${{ needs.prepare.outputs.version }}
+          name: EasySingbox ${{ needs.prepare.outputs.version }}
           draft: false
           prerelease: false
           make_latest: false
           fail_on_unmatched_files: true
           body: |
-            Standalone pure-Go static companion binary for sing-box (`CGO_ENABLED=0`).
-            Includes `version`, `wrap`, `stats`, `parse-landing`, `failover`, and `agent`.
+            Standalone pure-Go static binaries (`CGO_ENABLED=0`):
+            - `singbox-plus`: `version`, `wrap`, `stats`, `parse-landing`, `failover`, `config`, `state`, `agent` (no SQLite dependency)
+            - `center-panel`: optional web control plane with embedded static UI and pure-Go SQLite (`modernc.org/sqlite`)
           files: |
             dist/*.tar.gz
             dist/SHA256SUMS
