@@ -279,8 +279,7 @@ func (s *Store) RenderSubscription(token, kind, userAgent, accept string) ([]byt
 			n, _ := p["name"].(string)
 			usedNames[n] = true
 			proxyNames = append(proxyNames, n)
-			b, _ := json.Marshal(p)
-			proxyLines = append(proxyLines, "  - "+string(b))
+			proxyLines = append(proxyLines, subscription.FormatClashProxy(p))
 		}
 		for i := 2; usedNames[groupName]; i++ {
 			groupName = fmt.Sprintf("PROXY%d", i)

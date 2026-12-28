@@ -5,7 +5,7 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.3"
+VERSION="2026.12.29.4"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
@@ -920,7 +920,11 @@ add_node_wizard() {
   need_state
   local t_choice kind port out_choice landing_id="" backup_id="" psk="" block_cn=""
   local -a flags=()
-  echo "1) VLESS Reality   2) TUIC v5   3) SS-2022   4) Snell v6   0) 取消"
+  echo "1) VLESS Reality"
+  echo "2) TUIC v5"
+  echo "3) SS-2022"
+  echo "4) Snell v6"
+  echo "0) 取消"
   read_line "选择协议: " t_choice || return $?
   case "$t_choice" in
     1) kind=vless ;; 2) kind=tuic ;; 3) kind=ss2022 ;; 4) kind=snell ;; 0|"") return "$CANCEL_RC" ;; *) return 1 ;;
@@ -1019,10 +1023,14 @@ landing_pool_menu() {
   need_state
   local choice idx raw disp normalized
   while true; do
-    step "落地节点池"
+    step "落地管理"
     state_cli list-landings
-    echo "1) 添加落地   2) 修改落地   3) 删除落地   0) 返回"
-    read_line "请选择: " choice || return 0
+    echo
+    echo "1) 添加落地节点"
+    echo "2) 修改落地节点"
+    echo "3) 删除落地节点"
+    echo "0) 返回"
+    read_line "请输入选项: " choice || return 0
     case "$choice" in
       1) act create_landing_inline ;;
       2)
@@ -1045,11 +1053,22 @@ landing_pool_menu() {
 
 user_management_menu() {
   need_state
+  if agent_binding_present; then
+    step "用户管理（中控托管）"
+    state_cli list-users
+    info "请在中控网页添加、修改或停用用户；本机继续保留节点与落地管理。"
+    pause
+    return 0
+  fi
   local choice name idx payload
   while true; do
     step "用户管理"
     state_cli list-users
-    echo "1) 新增用户   2) 修改/重置用户   3) 删除用户   0) 返回"
+    echo
+    echo "1) 添加用户"
+    echo "2) 修改用户"
+    echo "3) 删除用户"
+    echo "0) 返回"
     read_line "请选择: " choice || return 0
     case "$choice" in
       1)
@@ -1109,7 +1128,14 @@ routing_menu() {
   while true; do
     step "分流与 Rule Set"
     state_cli list-rules
-    echo "1) 添加屏蔽域名  2) 删除屏蔽域名  3) 添加直连域名  4) 删除直连域名  5) 添加 Rule Set  6) 删除 Rule Set  0) 返回"
+    echo
+    echo "1) 添加屏蔽域名"
+    echo "2) 删除屏蔽域名"
+    echo "3) 添加直连域名"
+    echo "4) 删除直连域名"
+    echo "5) 添加 Rule Set"
+    echo "6) 删除 Rule Set"
+    echo "0) 返回"
     read_line "请选择: " choice || return 0
     case "$choice" in
       1) act domain_list_add blocked_domains 屏蔽 ;;
@@ -1237,7 +1263,10 @@ autostart_wizard() {
   step "开机自启与崩溃自动拉起"
   [ "$SERVICE_MANAGER" != "none" ] || { warn "当前环境无 systemd/OpenRC。"; return 1; }
   print_autostart_line "sing-box" "sing-box" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE"
-  echo "1) 一键配置并开启开机自启   2) 关闭开机自启   0) 返回"
+  echo
+  echo "1) 一键配置并开启开机自启"
+  echo "2) 关闭开机自启"
+  echo "0) 返回"
   read_line "请选择: " choice
   case "$choice" in
     1) autostart_enable_all ;;
@@ -1302,7 +1331,9 @@ update_panel_wizard() {
 
 uninstall_all() {
   local mode
-  echo "1) 彻底删除全部配置与程序   2) 仅移除程序（保留配置与数据）   0) 取消"
+  echo "1) 彻底删除全部配置与程序"
+  echo "2) 仅移除程序（保留配置与数据）"
+  echo "0) 取消"
   read_line "请选择: " mode || return $?
   [ "$mode" = "1" ] || [ "$mode" = "2" ] || return "$CANCEL_RC"
   confirm_or_cancel "确认卸载？输入 y: " n || return $?
@@ -1399,11 +1430,19 @@ central_management_menu() {
     mode="$(jq -r .management <<<"$snapshot")"
     agent_status_wizard "$snapshot"
     case "$mode" in
-      standalone) echo "1) HTTPS 连接中控" ;;
+      standalone)
+        echo "1) HTTPS 连接中控"
+        echo "0) 返回" ;;
       managed)
-        if ! agent_service_is_active; then echo "1) 启动 Agent 并同步"
-        else echo "1) 立即同步"; fi
-        echo "2) 详细状态   3) 重启 Agent   4) 解绑" ;;
+        if ! agent_service_is_active; then
+          echo "1) 启动 Agent 并同步"
+        else
+          echo "1) 立即同步"
+        fi
+        echo "2) 详细状态"
+        echo "3) 重启 Agent"
+        echo "4) 解绑"
+        echo "0) 返回" ;;
     esac
     read_line "选择（0 返回）: " choice || return 0
     case "$mode-$choice" in

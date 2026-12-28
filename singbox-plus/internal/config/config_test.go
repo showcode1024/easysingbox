@@ -241,7 +241,7 @@ func TestExportSelectedUserOmitsPrivateKey(t *testing.T) {
 	if !bytes.Contains(infoAll, []byte("REALITY PrivateKey:")) {
 		t.Fatal("full export should contain private key")
 	}
-	if !bytes.Contains(yamlAll, []byte(`"server":"2001:db8::1"`)) {
+	if !bytes.Contains(yamlAll, []byte(`server: "2001:db8::1"`)) {
 		t.Fatal("yaml should include IPv6 server address")
 	}
 
@@ -252,10 +252,10 @@ func TestExportSelectedUserOmitsPrivateKey(t *testing.T) {
 	if bytes.Contains(infoBob, []byte("REALITY PrivateKey:")) || bytes.Contains(infoBob, []byte("SS-2022 Server Key:")) {
 		t.Fatal("selected user export leaked server header secrets")
 	}
-	if !bytes.Contains(yamlBob, []byte(`"type":"ss"`)) || !bytes.Contains(yamlBob, []byte(`"password":"iE4r2V8mKp1sQ9xLw7tZnA==:AgICAgICAgICAgICAgICAg=="`)) {
+	if !bytes.Contains(yamlBob, []byte("type: ss")) || !bytes.Contains(yamlBob, []byte(`password: "iE4r2V8mKp1sQ9xLw7tZnA==:AgICAgICAgICAgICAgICAg=="`)) {
 		t.Fatalf("bob YAML export missing multi-user ss2022 credentials:\n%s", yamlBob)
 	}
-	if !bytes.Contains(yamlBob, []byte(`"type":"snell"`)) || !bytes.Contains(yamlBob, []byte(`"userkey":"bob_snell_key_01"`)) {
+	if !bytes.Contains(yamlBob, []byte("type: snell")) || !bytes.Contains(yamlBob, []byte(`userkey: "bob_snell_key_01"`)) {
 		t.Fatalf("bob YAML export missing multi-user snell credentials:\n%s", yamlBob)
 	}
 	if bytes.Contains(yamlBob, []byte("alice_snell_key_01")) || bytes.Contains(yamlBob, []byte("AQEBAQEBAQEBAQEBAQEBAQ==")) {

@@ -94,8 +94,9 @@ func nodeInfo(w *bytes.Buffer, s, n, u, l object, uri string) {
 	fmt.Fprintln(w)
 }
 
-// Export returns both files. JSON flow mappings are valid YAML and escape all
-// user data. Selected-user exports never contain the server's private key.
+// Export returns both files. Proxies are emitted as readable block-style YAML
+// with JSON-quoted string scalars. Selected-user exports never contain the
+// server's private key.
 func Export(s object, p Paths, selected string) ([]byte, []byte, error) {
 	var info, yaml bytes.Buffer
 	nodes := records(s, "nodes")
@@ -143,11 +144,7 @@ func Export(s object, p Paths, selected string) ([]byte, []byte, error) {
 			}
 			proxy, uri := link(s, n, u, name)
 			nodeInfo(&info, s, n, u, pool[str(n, "landing_id")], uri)
-			raw, err := json.Marshal(proxy)
-			if err != nil {
-				return nil, nil, err
-			}
-			fmt.Fprintf(&yaml, "\n  - %s", raw)
+			fmt.Fprintf(&yaml, "\n%s", subscription.FormatClashProxy(proxy))
 			names = append(names, name)
 		}
 	}

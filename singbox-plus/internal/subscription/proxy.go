@@ -2,6 +2,8 @@
 package subscription
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -12,6 +14,68 @@ import (
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
 )
+
+func yamlQuote(text string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(text)
+	return strings.TrimSuffix(buf.String(), "\n")
+}
+
+// FormatClashProxy renders one proxy entry as readable block-style YAML
+// matching the pre-refactor output while escaping all string values safely.
+func FormatClashProxy(proxy map[string]any) string {
+	str := func(k string) string { v, _ := proxy[k].(string); return v }
+	port, _ := proxy["port"].(int)
+	var b strings.Builder
+	fmt.Fprintf(&b, "  - name: %s\n", yamlQuote(str("name")))
+	fmt.Fprintf(&b, "    type: %s\n", str("type"))
+	fmt.Fprintf(&b, "    server: %s\n", yamlQuote(str("server")))
+	fmt.Fprintf(&b, "    port: %d\n", port)
+	switch str("type") {
+	case "vless":
+		fmt.Fprintf(&b, "    uuid: %s\n", yamlQuote(str("uuid")))
+		fmt.Fprintf(&b, "    network: %s\n", str("network"))
+		fmt.Fprintf(&b, "    udp: %t\n", proxy["udp"] == true)
+		fmt.Fprintf(&b, "    tls: %t\n", proxy["tls"] == true)
+		fmt.Fprintf(&b, "    flow: %s\n", str("flow"))
+		fmt.Fprintf(&b, "    servername: %s\n", yamlQuote(str("servername")))
+		fmt.Fprintf(&b, "    client-fingerprint: %s\n", str("client-fingerprint"))
+		ro, _ := proxy["reality-opts"].(map[string]any)
+		pbk, _ := ro["public-key"].(string)
+		sid, _ := ro["short-id"].(string)
+		fmt.Fprintf(&b, "    reality-opts:\n")
+		fmt.Fprintf(&b, "      public-key: %s\n", yamlQuote(pbk))
+		fmt.Fprintf(&b, "      short-id: %s", yamlQuote(sid))
+	case "tuic":
+		fmt.Fprintf(&b, "    uuid: %s\n", yamlQuote(str("uuid")))
+		fmt.Fprintf(&b, "    password: %s\n", yamlQuote(str("password")))
+		b.WriteString("    alpn:\n")
+		if alpn, ok := proxy["alpn"].([]string); ok {
+			for _, item := range alpn {
+				fmt.Fprintf(&b, "      - %s\n", item)
+			}
+		}
+		fmt.Fprintf(&b, "    sni: %s\n", yamlQuote(str("sni")))
+		fmt.Fprintf(&b, "    skip-cert-verify: %t\n", proxy["skip-cert-verify"] == true)
+		fmt.Fprintf(&b, "    congestion-controller: %s\n", str("congestion-controller"))
+		fmt.Fprintf(&b, "    udp-relay-mode: %s", str("udp-relay-mode"))
+	case "ss":
+		fmt.Fprintf(&b, "    cipher: %s\n", yamlQuote(str("cipher")))
+		fmt.Fprintf(&b, "    password: %s\n", yamlQuote(str("password")))
+		fmt.Fprintf(&b, "    udp: %t", proxy["udp"] == true)
+	case "snell":
+		version, _ := proxy["version"].(int)
+		fmt.Fprintf(&b, "    psk: %s\n", yamlQuote(str("psk")))
+		fmt.Fprintf(&b, "    userkey: %s\n", yamlQuote(str("userkey")))
+		fmt.Fprintf(&b, "    version: %d\n", version)
+		fmt.Fprintf(&b, "    mode: %s\n", str("mode"))
+		fmt.Fprintf(&b, "    udp: %t\n", proxy["udp"] == true)
+		fmt.Fprintf(&b, "    reuse: %t", proxy["reuse"] == true)
+	}
+	return b.String()
+}
 
 func encode(text string) string { return strings.ReplaceAll(url.QueryEscape(text), "+", "%20") }
 

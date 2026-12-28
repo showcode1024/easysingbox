@@ -23,5 +23,15 @@ func TestSharedExport(t *testing.T) {
 		if tc.proxy == "tuic" && (proxy["skip-cert-verify"] != false || !strings.Contains(uri, "allow_insecure=0")) {
 			t.Error("TUIC certificate policy changed")
 		}
+		block := FormatClashProxy(proxy)
+		if !strings.HasPrefix(block, "  - name: \"node\"\n    type: "+tc.proxy+"\n") || strings.Contains(block, "\n  - {") {
+			t.Errorf("%s: expected block-style YAML, got:\n%s", tc.kind, block)
+		}
+		if tc.proxy == "tuic" && !strings.Contains(block, "    alpn:\n      - h3\n") {
+			t.Errorf("tuic: missing block alpn:\n%s", block)
+		}
+		if tc.proxy == "vless" && !strings.Contains(block, "    reality-opts:\n      public-key: \"\"\n      short-id: \"\"") {
+			t.Errorf("vless: missing block reality-opts:\n%s", block)
+		}
 	}
 }
