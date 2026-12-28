@@ -5,7 +5,7 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.5"
+VERSION="2026.12.29.6"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
@@ -1309,11 +1309,17 @@ update_core_wizard() {
   ok "核心已更新至 v${latest}。"
 }
 
+script_version_of() {
+  sed -n 's/^VERSION="\([^"]*\)"/\1/p' "$1" | head -n 1
+}
+
 update_panel_wizard() {
   need_state
   step "更新面板"
   local url="${SCRIPT_URL:-https://github.com/${SINGBOX_PLUS_REPO}/releases/download/installer-latest/${INSTALLER_NAME}}"
-  local sums_url="${url}.sha256" wd tmp sums expect actual
+  local sums_url="${url}.sha256" wd tmp sums expect actual new_ver confirm_prompt confirm_default
+  info "当前面板版本：${VERSION}"
+  info "下载地址：${url}"
   wd="$(new_work_dir)" || return 1
   TEMP_DIRS+=("$wd")
   tmp="${wd}/${INSTALLER_NAME}"
@@ -1332,9 +1338,19 @@ update_panel_wizard() {
   head -n 1 "$tmp" | grep -qE '^#!/.*bash' || die "下载内容不是有效的 bash 脚本。"
   bash -n "$tmp" || die "候选脚本语法错误。"
   ok "install-singbox.sh SHA256 校验通过。"
-  confirm_or_cancel "确认执行候选脚本升级？输入 y: " y || return $?
+  new_ver="$(script_version_of "$tmp")"
+  info "最新面板版本：${new_ver:-未标注版本号}"
+  if [ -f "$INSTALLER_FILE" ] && cmp -s "$tmp" "$INSTALLER_FILE"; then
+    info "远端脚本与当前脚本完全一致。"
+    confirm_prompt="仍要重新安装一遍？输入 y 确认: "
+    confirm_default="n"
+  else
+    confirm_prompt="确认将面板从 v${VERSION} 更新到 v${new_ver:-未知}？输入 y: "
+    confirm_default="y"
+  fi
+  confirm_or_cancel "$confirm_prompt" "$confirm_default" || return $?
   bash "$tmp" upgrade || return 1
-  ok "面板已更新。"
+  ok "面板已更新${new_ver:+至 v${new_ver}}。"
   return "$RESTART_PANEL_RC"
 }
 
