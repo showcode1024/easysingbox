@@ -5,7 +5,5 @@
     {"type":"vless-direct","name":"v","tag":"v","port":20333},
     {"type":"ss2022-direct","name":"s","tag":"s","port":20334,"server":"2001:db8::1","method":"2022-blake3-aes-128-gcm","server_key":"iE4r2V8mKp1sQ9xLw7tZnA=="},
     {"type":"snell-direct","name":"n","tag":"n","port":20335,"server":"2001:db8::1","psk":"fe9b60649f5a77ef455895c205f5858d","version":6,"mode":"default"}
-  ],
-  "ack":{"epoch":"contract1","seq":1},
-  "revoked":["node_deleted","node_detached"]
+  ]
 }

@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-
 	"flag"
 	"fmt"
 	"io"
@@ -14,9 +12,9 @@ import (
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/agent"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/failover"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/landing"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/logrot"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/store"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/v2stats"
 )
 
@@ -68,7 +66,7 @@ Commands:
   stats [opts]                            Query sing-box V2Ray StatsService via plaintext h2c gRPC
   parse-landing [--json]                  Parse and validate landing share URI or JSON from stdin
   failover [opts] | <config> <status>     Run primary/backup landing failover monitor
-  config [normalize|render|info|yaml|apply|recover|restart]  Render or apply local state
+  config [normalize|render|info|yaml|write|apply|recover|restart]  Render or apply local state
   agent [opts] <subcommand> [sub-flags]   Run or manage the HTTPS center node agent
 
 Run "singbox-plus <command> -h" for command-specific options.
@@ -236,13 +234,12 @@ func runAgent(args []string) int {
 		fmt.Fprintf(os.Stderr, `Usage: singbox-plus agent [--config <path>] [--allow-loopback-http] [--timeout <dur>] <subcommand> [sub-flags]
 
 Subcommands:
-  run                           Run the continuous agent daemon
-  status                        Print agent & ledger status JSON
-  sync-once                     Run one forced-package sync round
-  sample-once                   Collect one traffic counter sample
-  join --url <u..> --code <c..> Enroll node with center server
-  diagnose | reconnect | cancel | change-url --url URL --code CODE
-  detach [--force]              Detach node from center server
+  run                                       Run the agent daemon (60s sample + sync loop)
+  status                                    Print agent status JSON
+  sync-once                                 Run one sample + sync round
+  sample-once                               Collect one traffic and log sample
+  join --url <url> --code-stdin [--import-local]  Enroll node with center server
+  detach [--force]                          Detach node from center server
 `)
 	}
 
@@ -261,7 +258,6 @@ Subcommands:
 	subcmd := rem[0]
 	subArgs := rem[1:]
 
-	// Also allow global agent flags after the subcommand (e.g. "agent status --config ...").
 	subFS := flag.NewFlagSet("agent "+subcmd, flag.ContinueOnError)
 	subFS.SetOutput(os.Stderr)
 	subFS.StringVar(&cfgPath, "config", cfgPath, "agent config.json path")
@@ -269,19 +265,17 @@ Subcommands:
 	subFS.DurationVar(&timeout, "timeout", timeout, "optional overall timeout for one-shot commands")
 
 	var joinURL, joinCode, joinName string
-	var detachForce, rebind, codeStdin bool
-	var choices string
+	var detachForce, codeStdin, importLocal bool
 	switch subcmd {
-	case "run", "status", "sync-once", "sample-once", "cancel", "diagnose", "reconnect":
-	case "join", "change-url":
-		subFS.StringVar(&choices, "choices", "", "JSON mapping of local names to center or rename:NAME")
-		subFS.BoolVar(&rebind, "rebind", false, "require verified same node")
+	case "run", "status", "sync-once", "sample-once":
+	case "join":
 		subFS.StringVar(&joinURL, "url", "", "center HTTPS origin URL (required)")
 		subFS.StringVar(&joinCode, "code", "", "one-time join code")
-		subFS.BoolVar(&codeStdin, "code-stdin", false, "read one-time join code from stdin (avoids argv exposure)")
-		subFS.StringVar(&joinName, "name", "", "optional node display/host name")
+		subFS.BoolVar(&codeStdin, "code-stdin", false, "read one-time join code from stdin")
+		subFS.StringVar(&joinName, "name", "", "optional node hostname override")
+		subFS.BoolVar(&importLocal, "import-local", false, "import enabled local users into center")
 	case "detach":
-		subFS.BoolVar(&detachForce, "force", false, "force local detachment even if center cannot confirm")
+		subFS.BoolVar(&detachForce, "force", false, "force local detachment even if center sync fails")
 	default:
 		fmt.Fprintf(os.Stderr, "unknown agent subcommand: %s\n", subcmd)
 		fs.Usage()
@@ -306,7 +300,7 @@ Subcommands:
 		fmt.Fprintln(os.Stderr, "--timeout is not supported for agent run")
 		return 2
 	}
-	if codeStdin && (subcmd == "join" || subcmd == "change-url") {
+	if codeStdin && subcmd == "join" {
 		rawCode, err := io.ReadAll(io.LimitReader(os.Stdin, 1024))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "failed to read join code from stdin")
@@ -314,8 +308,8 @@ Subcommands:
 		}
 		joinCode = strings.TrimSpace(string(rawCode))
 	}
-	if (subcmd == "join" || subcmd == "change-url") && (joinURL == "" || joinCode == "") {
-		fmt.Fprintf(os.Stderr, "agent %s requires --url and --code (or --code-stdin)\n", subcmd)
+	if subcmd == "join" && (joinURL == "" || joinCode == "") {
+		fmt.Fprintln(os.Stderr, "agent join requires --url and --code (or --code-stdin)")
 		return 2
 	}
 
@@ -336,32 +330,26 @@ Subcommands:
 		Stderr:            os.Stderr,
 	}
 
-	logErr := func(err error) int {
-		cfg, _ := agent.ReadJSONMap(cfgPath)
-		if cfg == nil {
-			cfg = map[string]any{}
-		}
-		if joinCode != "" {
-			cfg["registration_payload"] = map[string]any{"join_code": joinCode}
-		}
-		agent.Log(os.Stderr, err.Error(), cfg)
-		return 1
-	}
-
-	cmd := agent.Command{Action: subcmd, URL: joinURL, Code: joinCode, Name: joinName, Force: detachForce, Rebind: rebind}
-	if choices != "" {
-		if err := json.Unmarshal([]byte(choices), &cmd.Choices); err != nil {
-			return logErr(err)
-		}
+	cmd := agent.Command{
+		Action:      subcmd,
+		URL:         joinURL,
+		Code:        joinCode,
+		Name:        joinName,
+		Force:       detachForce,
+		ImportLocal: importLocal,
 	}
 	result, err := agent.Execute(baseCtx, cfgPath, cmd, opts)
 	if err != nil {
-		return logErr(err)
+		cfg, _ := agent.LoadConfig(cfgPath)
+		redactor := agent.NewRedactor(cfg, nil, joinCode)
+		redactor.Log(os.Stderr, err.Error())
+		return 1
 	}
 
-	raw, err := store.CanonicalJSON(result)
+	raw, err := fsutil.CanonicalJSON(result)
 	if err != nil {
-		return logErr(err)
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	fmt.Println(string(raw))
 	return 0

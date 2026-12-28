@@ -1,9 +1,10 @@
 //go:build unix
 
-package agent
+package config
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +46,12 @@ func probePID(procDir, bootID, pidStr, coreConfig string) string {
 		if (a == "-c" || a == "--config") && i+1 < len(args) && args[i+1] == coreConfig {
 			hasConfig = true
 		}
+		if val, ok := strings.CutPrefix(a, "-c="); ok && val == coreConfig {
+			hasConfig = true
+		}
+		if val, ok := strings.CutPrefix(a, "--config="); ok && val == coreConfig {
+			hasConfig = true
+		}
 	}
 	if !hasRun || !hasConfig {
 		return ""
@@ -68,15 +75,14 @@ func probePID(procDir, bootID, pidStr, coreConfig string) string {
 	return bootID + ":" + pidStr + ":" + starttime
 }
 
-// ProbeCore identifies the running Linux sing-box process matching the configured state directory's config.json.
-func ProbeCore(cfg map[string]any, verifyOnly bool) (string, error) {
+// ProbeCore identifies the running Linux sing-box process matching the state directory's config.json.
+func ProbeCore(statePath string, verifyOnly bool) (string, error) {
 	const procDir = "/proc"
 	bootBytes, err := os.ReadFile(filepath.Join(procDir, "sys/kernel/random/boot_id"))
 	if err != nil {
-		return "", collectorErr("cannot read Linux boot identity")
+		return "", errors.New("cannot read Linux boot identity")
 	}
 	bootID := strings.TrimSpace(string(bootBytes))
-	statePath := mapString(cfg, "state_path", DefaultStatePath())
 	coreConfig := filepath.Join(filepath.Dir(statePath), "config.json")
 
 	defaultCoreCache.mu.Lock()
@@ -98,7 +104,7 @@ func ProbeCore(cfg map[string]any, verifyOnly bool) (string, error) {
 
 	entries, err := os.ReadDir(procDir)
 	if err != nil {
-		return "", collectorErr("cannot scan /proc")
+		return "", errors.New("cannot scan /proc")
 	}
 	type candidate struct {
 		pid   string
@@ -116,20 +122,12 @@ func ProbeCore(cfg map[string]any, verifyOnly bool) (string, error) {
 	}
 
 	if len(candidates) == 0 {
-		defaultCoreCache.mu.Lock()
-		if defaultCoreCache.config == coreConfig {
-			defaultCoreCache.config, defaultCoreCache.pid, defaultCoreCache.epoch, defaultCoreCache.hits = "", "", "", 0
-		}
-		defaultCoreCache.mu.Unlock()
-		return "", collectorErr("sing-box is not running with the expected configuration")
+		clearProbeCache(coreConfig)
+		return "", errors.New("sing-box is not running with the expected configuration")
 	}
 	if len(candidates) != 1 {
-		defaultCoreCache.mu.Lock()
-		if defaultCoreCache.config == coreConfig {
-			defaultCoreCache.config, defaultCoreCache.pid, defaultCoreCache.epoch, defaultCoreCache.hits = "", "", "", 0
-		}
-		defaultCoreCache.mu.Unlock()
-		return "", collectorErr("multiple sing-box processes use the expected configuration")
+		clearProbeCache(coreConfig)
+		return "", errors.New("multiple sing-box processes use the expected configuration")
 	}
 
 	chosen := candidates[0]
@@ -140,6 +138,14 @@ func ProbeCore(cfg map[string]any, verifyOnly bool) (string, error) {
 	defaultCoreCache.hits = 0
 	defaultCoreCache.mu.Unlock()
 	return chosen.epoch, nil
+}
+
+func clearProbeCache(coreConfig string) {
+	defaultCoreCache.mu.Lock()
+	if defaultCoreCache.config == coreConfig {
+		defaultCoreCache.config, defaultCoreCache.pid, defaultCoreCache.epoch, defaultCoreCache.hits = "", "", "", 0
+	}
+	defaultCoreCache.mu.Unlock()
 }
 
 func isAllDigits(s string) bool {

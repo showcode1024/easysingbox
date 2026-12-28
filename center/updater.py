@@ -224,7 +224,7 @@ class Updater:
                         os.fsync(dir_fd)
                     finally:
                         os.close(dir_fd)
-            with store.transaction(notify=False) as db:
+            with store.transaction() as db:
                 store.audit(db, actor, "center.update", f"{VERSION} → {info['remote_version']}（sha256:{info['remote_sha256'][:12]}）")
             return {
                 "ok": True,

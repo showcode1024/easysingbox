@@ -13,21 +13,18 @@ trap 'rm -rf -- "$root"' EXIT
     agent_cli() { printf '%s\n' "$fixture_data"; }
     central_management_menu <<<0
   }
-  fixture_data='{"management":"managed","health":"online","service_running":true,"sync":"synced"}'
+  fixture_data='{"management":"managed","configured":true,"service_running":true,"applied_revision":2,"target_revision":2,"stale":false}'
   out="$(show_menu)"
   [[ "$out" == *立即同步* && "$out" == *"Agent 运行中"* ]]
-  fixture_data='{"management":"managed","health":"offline","configured":true,"stale":true}'
+  fixture_data='{"management":"managed","configured":true,"stale":true}'
   out="$(show_menu)"
-  [[ "$out" == *立即重连* && "$out" == *状态已过期* ]]
+  [[ "$out" == *状态已过期* ]]
   rm "$AGENT_DATA_DIR/test-running"
   out="$(show_menu)"
-  [[ "$out" == *"启动 Agent 并重连"* && "$out" == *"Agent 已停止"* ]]
-  fixture_data='{"management":"registering","editable":true}'
+  [[ "$out" == *"启动 Agent 并同步"* && "$out" == *"Agent 已停止"* ]]
+  fixture_data='{"management":"standalone","editable":true}'
   out="$(show_menu)"
-  [[ "$out" == *取消接入* && "$out" == *可编辑* ]]
-  fixture_data='{"management":"standalone","history":true}'
-  out="$(show_menu)"
-  [[ "$out" == *重绑原服务器* ]]
+  [[ "$out" == *"HTTPS 连接中控"* ]]
   echo '{"landings":[]}' > "$STATE_FILE"
   ensure_singbox_plus(){ return 0; }
   set +e
@@ -40,8 +37,7 @@ trap 'rm -rf -- "$root"' EXIT
   singbox_plus_works(){ return 0; }
   get_latest_singbox_plus_version(){ echo 1.2.3; }
   singbox_plus_current_version(){ echo 1.0.0; }
-  install_singbox_release(){ [ "$ACTION_WRITE_LOCKED" = 0 ]; }
-  install_singbox_plus_release(){ [ "$ACTION_WRITE_LOCKED" = 0 ]; }
+  install_github_release(){ [ "$ACTION_WRITE_LOCKED" = 0 ]; }
   prepare_releases force
   ensure_singbox_service(){
     mkdir -p "$CONFIG_DIR" "$(dirname "$CORE_SYSTEMD_FILE")"

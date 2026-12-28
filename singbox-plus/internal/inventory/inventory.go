@@ -6,13 +6,15 @@ import (
 	"strings"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
 )
 
 // Managed reports whether a node type is managed by the center panel.
 func Managed(kind string) bool {
-	return schema.IsManagedProtocol(kind)
+	_, ok := schema.Protocols[schema.Protocol(kind)]
+	return ok
 }
 
 // Enabled returns only enabled user records from state.
@@ -30,19 +32,59 @@ func Enabled(state map[string]any) []any {
 	return result
 }
 
+// EnabledUsers extracts enabled typed user records for center join import.
+func EnabledUsers(state map[string]any) ([]model.InventoryUser, error) {
+	rawUsers := Enabled(state)
+	out := make([]model.InventoryUser, 0, len(rawUsers))
+	for _, raw := range rawUsers {
+		u, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("用户记录无效")
+		}
+		name := field(u["name"], 32)
+		if !schema.NameRe.MatchString(name) {
+			return nil, fmt.Errorf("用户名无效: %s", name)
+		}
+		item := model.InventoryUser{
+			Name:         name,
+			UUID:         strings.ToLower(field(u["uuid"], 64)),
+			TUICPass:     field(u["tuic_pass"], 128),
+			SS2022Pass:   field(u["ss2022_pass"], 64),
+			SnellUserKey: field(u["snell_userkey"], 128),
+		}
+		for proto, spec := range schema.Protocols {
+			var val string
+			switch spec.CredField {
+			case "uuid":
+				val = item.UUID
+			case "tuic_pass":
+				val = item.TUICPass
+			case "ss2022_pass":
+				val = item.SS2022Pass
+			case "snell_userkey":
+				val = item.SnellUserKey
+			}
+			if !schema.ValidateUserCred(proto, val) {
+				return nil, fmt.Errorf("用户 %s 的 %s 无效", name, spec.CredField)
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
 func field(v any, limit int) string {
 	s, _ := v.(string)
 	return fsutil.TruncateRunes(s, limit)
 }
 
-// Inbounds extracts center-managed (VLESS/TUIC/SS-2022/Snell) inbound descriptors
-// matching the center-panel.py contract (field lengths, control/URL delimiters).
-func Inbounds(state map[string]any) ([]map[string]any, error) {
+// Inbounds extracts center-managed inbound descriptors matching the shared contract.
+func Inbounds(state map[string]any) ([]model.InboundInfo, error) {
 	nodes, ok := state["nodes"].([]any)
 	if !ok {
 		return nil, fmt.Errorf("入口清单缺失或损坏")
 	}
-	result := make([]map[string]any, 0, len(nodes))
+	result := make([]model.InboundInfo, 0, len(nodes))
 	for _, raw := range nodes {
 		n, ok := raw.(map[string]any)
 		if !ok || field(n["type"], 64) == "" {
@@ -62,16 +104,21 @@ func Inbounds(state map[string]any) ([]map[string]any, error) {
 		if strings.ContainsAny(server, " \t\r\n/?#@\\") {
 			return nil, fmt.Errorf("服务器地址含非法字符")
 		}
+		info := model.InboundInfo{
+			Type:   kind,
+			Name:   name,
+			Tag:    tag,
+			Port:   port,
+			Server: server,
+		}
 		switch proto {
 		case "ss2022":
 			serverKey := field(state["ss2022_pass"], 64)
 			if serverKey == "" || !schema.IsValidSS2022Pass(serverKey) {
 				return nil, fmt.Errorf("SS-2022 服务端密钥无效")
 			}
-			result = append(result, map[string]any{
-				"type": kind, "name": name, "tag": tag, "port": port,
-				"server": server, "method": paths.SS2022Method, "server_key": serverKey,
-			})
+			info.Method = paths.SS2022Method
+			info.ServerKey = serverKey
 		case "snell":
 			psk := field(n["psk"], 255)
 			if psk == "" {
@@ -80,10 +127,9 @@ func Inbounds(state map[string]any) ([]map[string]any, error) {
 			if !schema.IsValidSnellPSK(psk) {
 				return nil, fmt.Errorf("Snell PSK 无效")
 			}
-			result = append(result, map[string]any{
-				"type": kind, "name": name, "tag": tag, "port": port,
-				"server": server, "psk": psk, "version": paths.SnellVersion, "mode": paths.SnellMode,
-			})
+			info.PSK = psk
+			info.Version = paths.SnellVersion
+			info.Mode = paths.SnellMode
 		default:
 			tuic := proto == "tuic"
 			sni, key, sid := field(state["reality_sni"], 253), field(state["public_key"], 253), field(state["short_id"], 253)
@@ -93,9 +139,12 @@ func Inbounds(state map[string]any) ([]map[string]any, error) {
 			if strings.ContainsAny(sni, " \t\r\n/?#@\\") {
 				return nil, fmt.Errorf("入口 SNI 含非法字符")
 			}
-			result = append(result, map[string]any{"type": kind, "name": name, "tag": tag, "port": port,
-				"server": server, "sni": sni, "public_key": key, "short_id": sid, "skip_cert_verify": tuic})
+			info.SNI = sni
+			info.PublicKey = key
+			info.ShortID = sid
+			info.SkipCertVerify = tuic
 		}
+		result = append(result, info)
 	}
 	return result, nil
 }

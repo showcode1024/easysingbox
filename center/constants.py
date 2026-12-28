@@ -42,16 +42,17 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "2026.12.28.1"
+VERSION = "2026.12.28.2"
 DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/showcode1024/singbox-auto/main/center-panel.py"
 MAX_UPDATE_BYTES = 8 * 1024 * 1024
 UPDATE_MARKER = "# SINGBOX_CENTER_STDLIB_V1"
 VERSION_RE = re.compile(r'^VERSION\s*=\s*"([^"\r\n]{1,64})"\s*$', re.MULTILINE)
-PROTOCOL = 1
+PROTOCOL = 2
 MAX_BODY = 2 * 1024 * 1024
 MAX_BYTES = (1 << 63) - 1
-MAX_PLAUSIBLE_TS = 4_102_444_800
-DETAIL_RETENTION_DAYS = 100
+TRAFFIC_RETENTION_DAYS = 180
+DEFAULT_ACTIVITY_RETENTION_DAYS = 30
+ONLINE_SECONDS = 150
 MAX_CHART_DAYS = 90
 PASSWORD_ITERATIONS = 600_000
 SESSION_SECONDS = 8 * 3600
@@ -59,13 +60,20 @@ NODE_RE = re.compile(r"n_[0-9a-f]{32}\Z")
 USER_RE = re.compile(r"u_[0-9a-f]{32}\Z")
 NAME_RE = re.compile(r"[A-Za-z0-9]{1,32}\Z")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,256}\Z")
-EPOCH_RE = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")
 PASS_RE = re.compile(r"[A-Za-z0-9_-]{6,128}\Z")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 SS2022_METHOD = "2022-blake3-aes-128-gcm"
 SS2022_PASS_RE = re.compile(r"[A-Za-z0-9+/]{21}[AQgw]==\Z")
 SNELL_USERKEY_RE = re.compile(r"[A-Za-z0-9_-]{6,128}\Z")
 SNELL_VERSION = 6
-SNELL_MODES = ("default", "unshaped", "unsafe-raw")
+SNELL_MODES = ("default",)
+PROTOCOL_SPECS = {
+    "vless": {"cred_field": "uuid", "label": "VLESS"},
+    "tuic": {"cred_field": "tuic_pass", "label": "TUIC v5"},
+    "ss2022": {"cred_field": "ss2022_pass", "label": "SS-2022"},
+    "snell": {"cred_field": "snell_userkey", "label": "Snell v6"},
+}
+USER_CRED_FIELDS = ("uuid", "tuic_pass", "ss2022_pass", "snell_userkey")
 COOKIE_NAME = "center_session"
 LOG = logging.getLogger("center-panel")
 DEFAULT_NODE_NAME_TEMPLATE = "{{server}} · {{inbound}}"
@@ -84,80 +92,99 @@ rules:
 {{rules}}
 '''
 
-
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS admins(username TEXT PRIMARY KEY,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,username TEXT NOT NULL REFERENCES admins(username),csrf TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS admins(
+    username TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions(
+    token_hash TEXT PRIMARY KEY,
+    username TEXT NOT NULL REFERENCES admins(username) ON DELETE CASCADE,
+    csrf TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
-CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS nodes(
- id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'created',
- token_hash TEXT,join_hash TEXT,join_expires INTEGER NOT NULL DEFAULT 0,
- registration_id TEXT UNIQUE,registration_hash TEXT,inventory TEXT NOT NULL DEFAULT '{}',
- hostname TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT 0,applied_revision INTEGER NOT NULL DEFAULT 0,
- last_seen INTEGER NOT NULL DEFAULT 0,agent_version TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '',
- sample_error TEXT NOT NULL DEFAULT '',service_running INTEGER NOT NULL DEFAULT 0,last_sample_at INTEGER NOT NULL DEFAULT 0,
- pending_batches INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,approved_at INTEGER NOT NULL DEFAULT 0);
-CREATE UNIQUE INDEX IF NOT EXISTS nodes_tokens ON nodes(token_hash) WHERE token_hash IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS nodes_joins ON nodes(join_hash) WHERE join_hash IS NOT NULL;
-CREATE TABLE IF NOT EXISTS canceled_registrations(registration_id TEXT PRIMARY KEY,ts INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS removed_users(user_id TEXT NOT NULL,node_id TEXT NOT NULL,PRIMARY KEY(user_id,node_id));
-CREATE INDEX IF NOT EXISTS removed_users_node ON removed_users(node_id);
-CREATE TABLE IF NOT EXISTS revoked_bindings(
- node_id TEXT NOT NULL,token_hash TEXT NOT NULL,registration_id TEXT,reason TEXT NOT NULL,
- revoked_at INTEGER NOT NULL,confirmed_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(node_id,token_hash));
-CREATE TABLE IF NOT EXISTS users(
- id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,uuid TEXT NOT NULL,tuic_pass TEXT NOT NULL,
- ss2022_pass TEXT NOT NULL DEFAULT '',snell_userkey TEXT NOT NULL DEFAULT '',
- enabled INTEGER NOT NULL DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0,
- origin_node TEXT REFERENCES nodes(id),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS user_policies(
- user_id TEXT PRIMARY KEY REFERENCES users(id),quota_bytes INTEGER NOT NULL DEFAULT 0,
- quota_period TEXT NOT NULL DEFAULT 'monthly',quota_blocked INTEGER NOT NULL DEFAULT 0,
- subscription_token TEXT NOT NULL UNIQUE);
-CREATE TABLE IF NOT EXISTS assignments(
- user_id TEXT NOT NULL REFERENCES users(id),node_id TEXT NOT NULL REFERENCES nodes(id),
- active INTEGER NOT NULL DEFAULT 1,first_seen INTEGER NOT NULL,last_active INTEGER NOT NULL,
- PRIMARY KEY(user_id,node_id));
-CREATE INDEX IF NOT EXISTS assignments_nodes ON assignments(node_id,active);
-CREATE TABLE IF NOT EXISTS batches(
- node_id TEXT NOT NULL REFERENCES nodes(id),epoch TEXT NOT NULL,seq INTEGER NOT NULL,
- payload_hash TEXT NOT NULL,received_at INTEGER NOT NULL,row_count INTEGER NOT NULL,up INTEGER NOT NULL,down INTEGER NOT NULL,
- PRIMARY KEY(node_id,epoch,seq));
-CREATE TABLE IF NOT EXISTS usage(
- node_id TEXT NOT NULL REFERENCES nodes(id),user_id TEXT NOT NULL REFERENCES users(id),ts INTEGER NOT NULL,
- up INTEGER NOT NULL,down INTEGER NOT NULL,PRIMARY KEY(node_id,user_id,ts));
-CREATE INDEX IF NOT EXISTS usage_time ON usage(ts);
-CREATE INDEX IF NOT EXISTS usage_user_time ON usage(user_id,ts);
-CREATE TABLE IF NOT EXISTS totals(
- node_id TEXT NOT NULL REFERENCES nodes(id),user_id TEXT NOT NULL REFERENCES users(id),up INTEGER NOT NULL DEFAULT 0,down INTEGER NOT NULL DEFAULT 0,
- PRIMARY KEY(node_id,user_id));
-CREATE TABLE IF NOT EXISTS activity_events(
- node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,event_id TEXT NOT NULL,
- user_id TEXT REFERENCES users(id) ON DELETE CASCADE,ts INTEGER NOT NULL,kind TEXT NOT NULL,
- source_ip TEXT NOT NULL,target TEXT NOT NULL,port INTEGER NOT NULL,network TEXT NOT NULL,
- inbound TEXT NOT NULL,message TEXT NOT NULL,received_at INTEGER NOT NULL,PRIMARY KEY(node_id,event_id));
-CREATE INDEX IF NOT EXISTS activity_events_time ON activity_events(ts);
-CREATE INDEX IF NOT EXISTS activity_events_user_time ON activity_events(user_id,ts);
-CREATE INDEX IF NOT EXISTS activity_events_node_time ON activity_events(node_id,ts);
-CREATE TABLE IF NOT EXISTS activity_receipts(
- node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,event_id TEXT NOT NULL,
- user_id TEXT REFERENCES users(id) ON DELETE CASCADE,ts INTEGER NOT NULL,payload_hash TEXT NOT NULL,
- PRIMARY KEY(node_id,event_id));
-CREATE INDEX IF NOT EXISTS activity_receipts_user ON activity_receipts(user_id);
-CREATE INDEX IF NOT EXISTS totals_user ON totals(user_id);
-CREATE INDEX IF NOT EXISTS activity_receipts_time ON activity_receipts(ts);
-CREATE TABLE IF NOT EXISTS activity_hourly(
- node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,user_id TEXT NOT NULL,hour INTEGER NOT NULL,
- connections INTEGER NOT NULL,errors INTEGER NOT NULL,gaps INTEGER NOT NULL,last_at INTEGER NOT NULL,
- PRIMARY KEY(node_id,user_id,hour));
-CREATE INDEX IF NOT EXISTS activity_hourly_time ON activity_hourly(hour);
-CREATE INDEX IF NOT EXISTS activity_hourly_user_time ON activity_hourly(user_id,hour);
-CREATE TABLE IF NOT EXISTS activity_status(
- node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,received_at INTEGER NOT NULL,
- collected_at INTEGER NOT NULL,pending INTEGER NOT NULL,dropped INTEGER NOT NULL,gaps INTEGER NOT NULL,
- error TEXT NOT NULL,source TEXT NOT NULL);
 
-CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unjoined',
+    token_hash TEXT UNIQUE,
+    join_hash TEXT UNIQUE,
+    join_expires INTEGER NOT NULL DEFAULT 0,
+    hostname TEXT NOT NULL DEFAULT '',
+    agent_version TEXT NOT NULL DEFAULT '',
+    inbounds TEXT NOT NULL DEFAULT '[]',
+    revision INTEGER NOT NULL DEFAULT 0,
+    applied_revision INTEGER NOT NULL DEFAULT 0,
+    desired_hash TEXT NOT NULL DEFAULT '',
+    last_report_id TEXT NOT NULL DEFAULT '',
+    last_seen INTEGER NOT NULL DEFAULT 0,
+    service_running INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    uuid TEXT NOT NULL,
+    tuic_pass TEXT NOT NULL,
+    ss2022_pass TEXT NOT NULL,
+    snell_userkey TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    quota_bytes INTEGER NOT NULL DEFAULT 0,
+    quota_period TEXT NOT NULL DEFAULT 'monthly',
+    subscription_token TEXT NOT NULL UNIQUE,
+    subscription_name TEXT NOT NULL DEFAULT 'plzquick',
+    subscription_enabled INTEGER NOT NULL DEFAULT 1,
+    subscription_expires_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assignments(
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    PRIMARY KEY(user_id, node_id)
+);
+CREATE INDEX IF NOT EXISTS assignments_node ON assignments(node_id);
+
+CREATE TABLE IF NOT EXISTS traffic_daily(
+    date TEXT NOT NULL,
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    up INTEGER NOT NULL DEFAULT 0,
+    down INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(date, node_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS traffic_daily_user_date ON traffic_daily(user_id, date);
+CREATE INDEX IF NOT EXISTS traffic_daily_date ON traffic_daily(date);
+
+CREATE TABLE IF NOT EXISTS activity_daily(
+    date TEXT NOT NULL,
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(date, node_id, user_id, kind, value)
+);
+CREATE INDEX IF NOT EXISTS activity_daily_date ON activity_daily(date);
+CREATE INDEX IF NOT EXISTS activity_daily_user_kind ON activity_daily(user_id, kind, date);
+
+CREATE TABLE IF NOT EXISTS audit(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
 """

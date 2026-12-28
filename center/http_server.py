@@ -14,9 +14,6 @@ class CenterServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             self.address_family = socket.AF_INET6
         self.public = urllib.parse.urlsplit(self.origin)
         self.worker_slots = threading.BoundedSemaphore(workers)
-        self.wait_slots = threading.BoundedSemaphore(256)
-        self.wait_lock = threading.Lock()
-        self.wait_per_node = {}
         self.request_context = threading.local()
         self.password_slots = threading.BoundedSemaphore(2)
         self.login_limiter = RateLimiter()
@@ -40,28 +37,8 @@ class CenterServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         finally:
             self.store.close_current_thread()
 
-    def acquire_wait_slot(self, node_id):
-        with self.wait_lock:
-            current = self.wait_per_node.get(node_id, 0)
-            if current >= 2:
-                return False
-            if not self.wait_slots.acquire(blocking=False):
-                return False
-            self.wait_per_node[node_id] = current + 1
-            return True
-
-    def release_wait_slot(self, node_id):
-        with self.wait_lock:
-            current = self.wait_per_node.get(node_id, 0)
-            if current <= 1:
-                self.wait_per_node.pop(node_id, None)
-            else:
-                self.wait_per_node[node_id] = current - 1
-            self.wait_slots.release()
-
     def begin_shutdown(self):
         self.stop_event.set()
-        self.store._notify_changes()
 
     def drain(self, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -354,7 +331,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         raise APIError(400, "日期范围不合法")
                     return self.respond(200, store.traffic(query.get("user_id", [None])[0], query.get("node_id", [None])[0], days, query.get("month", [None])[0]))
                 if path == "/api/admin/backup":
-                    with store.transaction(notify=False) as db:
+                    with store.transaction() as db:
                         store.audit(db, session["username"], "center.backup", "导出数据库备份")
                     with store.backup() as backup_path:
                         return self.respond_file(backup_path, "center-panel-backup-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + ".db")
@@ -380,36 +357,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.server.password_slots.release()
                 self.server.login_limiter.success(key)
                 return self.respond(200, value, {"Set-Cookie": self.cookie_header(token)})
-            if method == "POST" and path in ("/api/agent/preflight", "/api/agent/registration", "/api/agent/register"):
+            if method == "POST" and path == "/api/agent/join":
                 ip = self.client_ip()
                 self.server.public_limiter.check("agent_enroll|" + ip, ip)
-            if method == "POST" and path == "/api/agent/preflight":
-                return self.respond(200, store.preflight(data, self.server.origin))
-            if method == "POST" and path == "/api/agent/registration":
-                return self.respond(200, store.registration_result(data))
-            if method == "POST" and path == "/api/agent/revoked":
-                return self.respond(200, store.confirm_revocation(data, self.token()))
-            if method == "POST" and path == "/api/agent/register":
-                return self.respond(200, store.register(data))
+                return self.respond(200, store.join(data))
             if method == "POST" and path == "/api/agent/sync":
                 return self.respond(200, store.sync(data, self.token()))
-            if method == "POST" and path == "/api/agent/activity":
-                return self.respond(200, store.ingest_activity(data, self.token()))
-            if method == "POST" and path == "/api/agent/wait":
-                token = self.token()
-                node_id = data.get("node_id")
-                # Authenticate before dedicating a long-lived notification slot.
-                with store.connect() as db:
-                    store._authenticated_node(db, node_id, token)
-                if not self.server.acquire_wait_slot(node_id):
-                    raise APIError(429, "变更通知连接已满，请稍后重试")
-                self.server.release_worker_slot()
-                try:
-                    return self.respond(200, store.wait_for_changes(data, token, stop_event=self.server.stop_event))
-                finally:
-                    self.server.release_wait_slot(node_id)
-            if method == "POST" and path == "/api/agent/detach":
-                return self.respond(200, store.detach(data, self.token()))
             session = self.admin(mutate=True)
             actor = session["username"]
             if method == "POST" and path == "/api/auth/logout":
@@ -436,9 +389,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.respond(200, store.rename_node(match[1], data.get("name"), actor))
             if match and method == "DELETE":
                 return self.respond(200, store.delete_node(match[1], actor))
-            match = re.fullmatch(r"/api/admin/nodes/(n_[0-9a-f]{32})/(approve|revoke|restore|resolve|join-code)", path)
+            match = re.fullmatch(r"/api/admin/nodes/(n_[0-9a-f]{32})/(revoke|restore|join-code)", path)
             if match and method == "POST":
-                function = {"approve": store.approve_node, "revoke": store.revoke_node, "restore": store.restore_node, "resolve": store.resolve_conflict, "join-code": store.reissue_join}[match[2]]
+                function = {"revoke": store.revoke_node, "restore": store.restore_node, "join-code": store.reissue_join}[match[2]]
                 return self.respond(200, function(match[1], actor))
             if method == "POST" and path == "/api/admin/users":
                 return self.respond(201, store.save_user(data, actor))
@@ -455,8 +408,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except APIError as exc:
             headers = {"Retry-After": "60"} if exc.status == 429 else None
             value = {"error": exc.message, "code": exc.code, **exc.detail}
-            if exc.status == 410:
-                value.update(protocol=PROTOCOL, detached=True)
             self.respond(exc.status, value, headers)
         except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout):
             self.close_connection = True

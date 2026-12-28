@@ -37,7 +37,10 @@ func runConfig(args []string) int {
 		return 2
 	}
 	if args[0] == "apply" || args[0] == "recover" || args[0] == "restart" {
-		if err := agent.ApplyLocal(context.Background(), *candidate, *force, args[0]); err != nil {
+		sampleFn := func(ctx context.Context) error {
+			return agent.SampleViaSocket(ctx, paths.AgentSocket())
+		}
+		if err := config.ApplyLocal(context.Background(), *candidate, *force, args[0], sampleFn); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -71,7 +74,7 @@ func runConfig(args []string) int {
 		return 0
 	}
 	p := config.Layout(paths.Root(), *state)
-	s, err := agent.ReadJSONMap(*state)
+	s, err := fsutil.ReadJSONMap(*state, int64(paths.DefaultMaxBody*4))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

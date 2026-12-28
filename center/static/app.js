@@ -2,7 +2,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const state={activity:null,activityFilter:{user_id:'',node_id:'',hours:24,q:'',page:1},view:'overview',session:null,users:[],nodes:[],subscriptions:[],overview:null,chart:null,logs:[],settings:{timezone_offset:480},settingsLoaded:false,settingsDirty:false,activityRetentionDirty:false,templatesDirty:false,updateInfo:null,userMonth:'',userPeriod:null,trafficTask:null,trafficUser:null,subscriptionTask:null,syncFollowup:null,epoch:0,refreshTask:null,requests:new Set(),toast:null};
+const state={activity:null,activityFilter:{user_id:'',node_id:'',days:7,q:''},view:'overview',session:null,users:[],nodes:[],subscriptions:[],overview:null,chart:null,logs:[],settings:{timezone_offset:480,activity_retention_days:30},settingsLoaded:false,settingsDirty:false,activityRetentionDirty:false,templatesDirty:false,updateInfo:null,userMonth:'',userPeriod:null,trafficTask:null,trafficUser:null,subscriptionTask:null,syncFollowup:null,epoch:0,refreshTask:null,requests:new Set(),toast:null};
 const REFRESH_MS=15000, REQUEST_TIMEOUT_MS=15000;
 const views={overview:['运行总览','总览'],users:['用户管理','用户管理'],nodes:['服务器','服务器'],subscriptions:['订阅','订阅'],activity:['行为分析','行为分析'],logs:['操作记录','操作记录'],settings:['设置','设置']};
 function bytes(value){let n=Number(value||0);if(!Number.isFinite(n))return '—';const units=['B','KiB','MiB','GiB','TiB','PiB'];let i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return (i?n.toFixed(n>=100?1:2):Math.round(n))+' '+units[i];}
@@ -32,23 +32,21 @@ async function api(path,method='GET',body,{signal}={}){
     throw error;
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);state.requests.delete(controller);}
 }
-function showLogin(){cancelRequests();Object.assign(state,{activity:null,activityFilter:{user_id:'',node_id:'',hours:24,q:'',page:1},session:null,users:[],nodes:[],subscriptions:[],overview:null,chart:null,logs:[],settings:{timezone_offset:480},settingsLoaded:false,settingsDirty:false,activityRetentionDirty:false,templatesDirty:false,updateInfo:null,userMonth:'',userPeriod:null});$('app').hidden=true;$('loading').hidden=true;$('login').hidden=false;closeModal();}
+function showLogin(){cancelRequests();Object.assign(state,{activity:null,activityFilter:{user_id:'',node_id:'',days:7,q:''},session:null,users:[],nodes:[],subscriptions:[],overview:null,chart:null,logs:[],settings:{timezone_offset:480,activity_retention_days:30},settingsLoaded:false,settingsDirty:false,activityRetentionDirty:false,templatesDirty:false,updateInfo:null,userMonth:'',userPeriod:null});$('app').hidden=true;$('loading').hidden=true;$('login').hidden=false;closeModal();}
 function showApp(){cancelRequests();$('login').hidden=true;$('loading').hidden=true;$('app').hidden=false;$('account').textContent=state.session.username;$('version').textContent=state.session.version;$('sidebar-origin').textContent=location.host;const selected=location.hash.slice(1);state.view=views[selected]?selected:'overview';setView(state.view,false);}
 function empty(title,description='',action=''){return `<div class="empty"><span class="empty-icon">◫</span><h3>${esc(title)}</h3>${description?`<p>${esc(description)}</p>`:''}${action}</div>`;}
 function badge(label,color=''){return `<span class="badge ${color}">${esc(label)}</span>`;}
 function nodeBadge(node){
   if(node.status==='deleted')return badge('已归档','gray');
   if(node.status==='detached')return badge('已解绑','gray');
-  if(node.status==='created'&&!node.registered)return badge('等待接入','gray');
-  if(node.conflict)return badge('版本冲突','red');
+  if(node.status==='unjoined')return badge('等待接入','gray');
   if(node.last_error)return badge('应用失败','red');
   if(!node.online)return badge('中控离线','gray');
-  if(node.status==='created')return badge('等待首次生效','amber');
   if(node.revision!==node.applied_revision)return badge('待同步','amber');
   return badge('已同步');
 }
 function userNodes(user){return user.nodes.length?`<div class="node-tags">${user.nodes.map(n=>`<span class="tag" title="${esc(n.name)}">${esc(n.name)}</span>`).join('')}</div>`:'<span class="muted small">未分配</span>';}
-function userStatus(user){const pending=user.nodes.some(n=>n.status==='active'&&(n.revision!==n.applied_revision||n.last_seen<Date.now()/1000-60));return (user.enabled?(user.quota_blocked?badge('额度用尽','amber'):badge('已启用')):badge('已禁用','gray'))+(pending?' '+badge('待节点确认','amber'):'');}
+function userStatus(user){const pending=user.nodes.some(n=>n.status==='active'&&(n.revision!==n.applied_revision||n.last_seen<Date.now()/1000-150));return (user.enabled?(user.quota_blocked?badge('额度用尽','amber'):badge('已启用')):badge('已禁用','gray'))+(pending?' '+badge('待节点确认','amber'):'');}
 function userRows(users,compact=false){
   return users.map(user=>`<tr>
     <td><div class="user-cell"><span class="avatar">${esc(user.name.slice(0,1).toUpperCase())}</span><div><div class="cell-title">${esc(user.name)}</div><div class="cell-sub">${user.quota_bytes?`${bytes(user.quota_used)} / ${bytes(user.quota_bytes)} · ${user.quota_period==='monthly'?'本月':'累计'}`:esc(user.id.slice(0,14))+'…'}</div></div></div></td>
@@ -93,7 +91,7 @@ function drawChart(target, rows, split=false) {
 }
 function monthLabel(value){if(!/^\d{4}-\d{2}$/.test(value||''))return '本月';const [year,month]=value.split('-');return `${year} 年 ${Number(month)} 月`;}
 function monthOptions(period){return (period?.months||[]).map(month=>`<option value="${esc(month)}" ${month===period.month?'selected':''}>${monthLabel(month)}${month===period.latest_month?' · 本月':''}</option>`).join('');}
-function periodNote(period){return period?.partial?'<p class="period-caption">此月部分明细已超过 100 天保留期，合计可能不完整。</p>':'';}
+function periodNote(period){return period?.partial?'<p class="period-caption">此月部分明细已超过 180 天保留期，合计可能不完整。</p>':'';}
 function renderUsers(){
   const query=$('search').value.toLowerCase();
   const users=state.users.filter(user=>!user.deleted&&(!query||user.name.toLowerCase().includes(query)||user.nodes.some(node=>node.name.toLowerCase().includes(query))));
@@ -109,8 +107,7 @@ function serverActions(n){
   const button=(action,label,danger=false)=>`<button class="${danger?'danger':''}" data-action="${action}" data-id="${esc(n.id)}">${label}</button>`;
   const buttons=[button('node-detail','详情')];
   if(n.status==='deleted')return buttons.join('')+button('restore-node','恢复为未绑定');
-  if(!n.registered||n.status==='active')buttons.unshift(button('join-code',n.status==='active'?'改址接入码':n.status==='detached'?'重绑此服务器':'生成接入码'));
-  if(n.conflict)buttons.push(button('resolve-node','确认中控配置',true));
+  buttons.unshift(button('join-code',n.status==='active'?'重连接入码':n.status==='detached'?'重绑此服务器':'生成接入码'));
   buttons.push(button('rename-node','改名'));
   if(n.registered)buttons.push(button('revoke-node','解绑',true));
   return buttons.join('')+button('delete-node','归档',true);
@@ -124,10 +121,8 @@ function renderNodes(){
     <div class="node-line"><span>最后同步</span><b title="${stamp(n.last_seen)}">${n.online?relative(n.last_seen):stamp(n.last_seen)}</b></div>
     <div class="node-line"><span>已生效 / 目标</span><b>${n.applied_revision} / ${n.revision}</b></div>
     <div class="node-line"><span>代理服务</span><b>${!n.last_seen?'尚未确认':(n.online?'':'上次上报 · ')+(n.service_running?'运行中':'已停止')}</b></div>
-    <div class="node-line"><span>待上传</span><b>${n.pending_batches} 批 · ${bytes(n.pending_bytes)}</b></div>
-    ${n.unconfirmed?'<p class="form-error">旧绑定尚未确认解绑，原代理可能仍在运行。</p>':''}
     ${!n.online&&n.registered?'<p class="form-help">离线期间的授权和额度变更等待节点上线。</p>':''}
-    ${[n.conflict,n.last_error,n.sample_error,n.inventory_error,n.rejected?n.rejected+' 批异常 · '+n.batch_error:''].filter(Boolean).map(v=>`<div class="node-error">${esc(v)}</div>`).join('')}
+    ${n.last_error?`<div class="node-error">${esc(n.last_error)}</div>`:''}
     <div class="node-buttons">${serverActions(n)}</div></section>`;
   const live=nodes.filter(n=>n.status!=='deleted'), archived=nodes.filter(n=>n.status==='deleted');
   $('content').innerHTML=`<div class="node-grid">${live.map(card).join('')||empty('暂无匹配的服务器','','<button class="primary" data-action="new-node">添加服务器</button>')}</div>`+
@@ -148,35 +143,26 @@ function renderSubscriptions(listOnly=false){
 }
 function activityPath(){return 'activity?'+Object.entries(state.activityFilter).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');}
 function activityBars(data){
-  const step=([1,3,6,12,24,72].find(n=>n>=data.hours/48)||72)*3600, bins=new Map();
-  const first=Math.floor(data.since/step)*step,last=Math.floor(Date.now()/1000/step)*step;
-  for(let at=first;at<=last;at+=step)bins.set(at,0);
-  for(const row of data.hourly){const at=Math.floor(row.hour/step)*step;bins.set(at,(bins.get(at)||0)+row.connections);}
-  const max=Math.max(1,...bins.values());
-  return `<div class="activity-bars" aria-label="连接发起次数趋势">${[...bins].map(([at,count])=>{const h=Math.max(count?2:0,count/max*100);return `<div class="activity-bar" title="${esc(stamp(at))} · ${count} 次"><svg viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="${100-h}" width="10" height="${h}" rx="1" fill="#568ded"/></svg></div>`;}).join('')}</div><div class="activity-chart-axis"><span>${esc(stamp(first).slice(5,16))}</span><span>${esc(stamp(last).slice(5,16))} · ${tzName()}</span></div>`;
+  const rows=data.daily||[];
+  const max=Math.max(1,...rows.map(r=>Number(r.count)||0));
+  return `<div class="activity-bars" aria-label="每日域名访问次数">${rows.map(row=>{const count=Number(row.count)||0,h=Math.max(count?2:0,count/max*100);return `<div class="activity-bar" title="${esc(row.date)} · ${count} 次"><svg viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="${100-h}" width="10" height="${h}" rx="1" fill="#568ded"/></svg></div>`;}).join('')}</div><div class="activity-chart-axis"><span>${esc(rows[0]?.date||'—')}</span><span>${esc(rows.at(-1)?.date||'—')}</span></div>`;
 }
 function renderActivity(bodyOnly=false){
   const data=state.activity,filter=state.activityFilter;
   const options=(rows,selected)=>rows.map(row=>`<option value="${esc(row.id)}" ${row.id===selected?'selected':''}>${esc(row.name)}</option>`).join('');
   if(!bodyOnly){
-    $('content').innerHTML=`<form id="activity-filter-form" class="activity-filters"><label>用户<select name="user_id"><option value="">全部用户</option>${options(data?.users||state.users,filter.user_id)}</select></label><label>服务器<select name="node_id"><option value="">全部服务器</option>${options(data?.nodes||state.nodes,filter.node_id)}</select></label><label>时间<select name="hours">${[[24,'近 24 小时'],[168,'近 7 天'],[720,'近 30 天'],[2160,'近 90 天']].map(([value,label])=>`<option value="${value}" ${Number(filter.hours)===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="activity-search">明细目标<input name="q" value="${esc(filter.q)}" maxlength="100" placeholder="域名或目标 IP"></label><button type="submit" class="primary">查询</button></form><div id="activity-body"></div>`;
+    $('content').innerHTML=`<form id="activity-filter-form" class="activity-filters"><label>用户<select name="user_id"><option value="">全部用户</option>${options(data?.users||state.users,filter.user_id)}</select></label><label>服务器<select name="node_id"><option value="">全部服务器</option>${options(data?.nodes||state.nodes,filter.node_id)}</select></label><label>时间<select name="days">${[[1,'近 1 天'],[7,'近 7 天'],[30,'近 30 天']].map(([value,label])=>`<option value="${value}" ${Number(filter.days)===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="activity-search">域名<input name="q" value="${esc(filter.q)}" maxlength="100" placeholder="按域名子串过滤"></label><button type="submit" class="primary">查询</button></form><div id="activity-body"></div>`;
   }
   if(!data){$('activity-body').innerHTML=empty('正在读取行为记录…');return;}
-  // Populate initially empty selectors after the first fetch, without replacing
-  // draft filter values on the 15-second refresh.
   for(const [name,rows] of [['user_id',data.users],['node_id',data.nodes]]){
     const select=$('activity-filter-form')?.elements.namedItem(name);
     if(select&&select.options?.length===1)select.insertAdjacentHTML('beforeend',options(rows,filter[name]));
   }
-  const s=data.summary,pages=Math.max(1,Math.ceil(data.total/data.page_size));
-  const ranking=(title,rows)=>`<section class="card activity-ranking"><div class="card-head"><h3>${title}</h3></div>${rows.length?rows.map((row,index)=>`<div class="activity-rank-row"><span class="activity-rank-index">${index+1}</span><span class="mono" title="${esc(row.name)}">${esc(row.name)}</span><strong>${row.count.toLocaleString()}</strong></div>`).join(''):'<div class="activity-no-data muted">暂无连接记录</div>'}</section>`;
-  const warnings=data.telemetry.filter(row=>row.error||row.dropped||row.gaps||row.pending>800||!row.received_at||Date.now()/1000-row.received_at>90);
-  $('activity-body').innerHTML=`<div class="cards activity-metrics"><div class="card metric-primary"><div class="metric-title">发起连接</div><div class="metric-value">${s.connections.toLocaleString()}</div></div><div class="card"><div class="metric-title">明确错误</div><div class="metric-value ${s.errors?'red':''}">${s.errors.toLocaleString()}</div></div><div class="card"><div class="metric-title">来源 IP <span class="muted small">· 明细期</span></div><div class="metric-value">${s.source_ips.toLocaleString()}</div></div><div class="card"><div class="metric-title">最近行为</div><div class="activity-last">${s.last_at?esc(stamp(s.last_at)):'暂无'}</div></div></div>
-    ${warnings.length?`<div class="activity-health">${warnings.map(row=>`<div><strong>${esc(row.name)}</strong><span>${!row.received_at?'待上传：请更新 VPS 脚本并同步':Date.now()/1000-row.received_at>90?'行为上报中断':row.error?esc(row.error):row.gaps||row.dropped?'已记录裁剪或缓存缺口':'行为记录上传积压'}${row.pending?' · 待上传 '+row.pending+' 条':''}${row.dropped?' · 缓存丢弃 '+row.dropped+' 条':''}${row.gaps?' · 日志缺口 '+row.gaps+' 次':''}</span></div>`).join('')}</div>`:''}
-    <section class="card activity-chart"><div class="card-head"><h3>连接趋势</h3><span class="muted small">${esc(stamp(data.since).slice(5,16))} 起</span></div>${activityBars(data)}</section>
-    <div class="activity-rankings">${ranking('常用目标 · 明细期',data.targets)}${ranking('来源 IP · 明细期',data.sources)}</div>
-    <section class="card table-card activity-event-card"><div class="table-heading"><h3>行为明细 <span class="muted small">${data.total.toLocaleString()} 条</span></h3><span class="muted small">${esc(stamp(data.detail_since).slice(5,16))} 起 · 保留 ${data.detail_days} 天</span></div>${data.events.length?`<div class="table-scroll"><table class="activity-table"><thead><tr><th>时间（${tzName()}）</th><th>用户 / 服务器</th><th>来源 IP</th><th>目标</th><th>类型</th></tr></thead><tbody>${data.events.map(row=>`<tr><td class="mono">${esc(stamp(row.ts).slice(5))}</td><td><div class="cell-title">${esc(row.user_name)}</div><div class="cell-sub">${esc(row.node_name)}${row.inbound?' · '+esc(row.inbound):''}</div></td><td class="mono">${esc(row.source_ip||'—')}</td><td class="activity-target"><div class="mono" title="${esc(row.target)}">${esc(row.target||'—')}${row.port?':'+row.port:''}</div>${row.message?`<div class="cell-sub activity-message" title="${esc(row.message)}">${esc(row.message)}</div>`:''}</td><td>${row.kind==='connection'?badge((row.network||'TCP').toUpperCase(),'blue'):row.kind==='error'?badge('错误','red'):badge('缺口','amber')}</td></tr>`).join('')}</tbody></table></div>`:empty(filter.q?'没有匹配的目标':'暂无行为记录')}
-    <div class="activity-pagination"><span class="muted small">第 ${data.page} / ${pages} 页</span><div><button data-action="activity-prev" ${data.page<=1?'disabled':''}>上一页</button><button data-action="activity-next" ${data.page>=pages?'disabled':''}>下一页</button></div></div></section>`;
+  const s=data.summary||{};
+  const ranking=(title,rows)=>`<section class="card activity-ranking"><div class="card-head"><h3>${title}</h3></div>${(rows||[]).length?rows.map((row,index)=>`<div class="activity-rank-row"><span class="activity-rank-index">${index+1}</span><span class="mono" title="${esc(row.name)}">${esc(row.name)}</span><strong>${Number(row.count).toLocaleString()}</strong></div>`).join(''):'<div class="activity-no-data muted">暂无记录</div>'}</section>`;
+  $('activity-body').innerHTML=`<div class="cards activity-metrics"><div class="card metric-primary"><div class="metric-title">域名访问次数</div><div class="metric-value">${Number(s.domain_hits||0).toLocaleString()}</div></div><div class="card"><div class="metric-title">访问域名数</div><div class="metric-value">${Number(s.unique_domains||0).toLocaleString()}</div></div><div class="card"><div class="metric-title">来源 IP 数</div><div class="metric-value">${Number(s.unique_ips||0).toLocaleString()}</div></div><div class="card"><div class="metric-title">最近日期</div><div class="activity-last">${s.last_date?esc(s.last_date):'暂无'}</div></div></div>
+    <section class="card activity-chart"><div class="card-head"><h3>每日域名访问趋势</h3><span class="muted small">近 ${data.days} 天（保留 ${data.retention_days} 天）</span></div>${activityBars(data)}</section>
+    <div class="activity-rankings">${ranking('域名 Top 排行',data.domains)}${ranking('来源 IP Top 排行',data.sources)}</div>`;
 }
 
 function renderLogs(){$('content').innerHTML=`<section class="card table-card">${state.logs.length?`<div class="table-scroll"><table><thead><tr><th>时间（${tzName()}）</th><th>操作者</th><th>操作</th><th>详情</th></tr></thead><tbody>${state.logs.map(l=>`<tr><td>${stamp(l.ts)}</td><td class="mono">${esc(l.actor.length>18?l.actor.slice(0,16)+'…':l.actor)}</td><td class="log-action">${esc(l.action)}</td><td class="log-detail">${esc(l.detail)}</td></tr>`).join('')}</tbody></table></div>`:empty('暂无操作记录')}</section>`;}
@@ -187,19 +173,19 @@ function renderUpdateStatus(){
   if(info.same_content)return `<p class="form-help">当前版本：<strong>v${esc(info.current_version)}</strong>（已与远端 v${esc(info.remote_version)} 完全一致）。</p>`;
   return `<p class="form-help">当前版本：<strong>v${esc(info.current_version)}</strong> → 发现新版：<strong>v${esc(info.remote_version)}</strong>（摘要 <span class="mono">${esc(info.remote_sha256.slice(0,12))}</span>）。更新前会自动备份旧版并进行数据库自检。</p>`;
 }
-function renderSettings(){const info=state.updateInfo;const canApply=Boolean(info&&info.can_write);$('content').innerHTML=`<div class="settings-grid"><section class="card"><div class="card-head"><div><h3>修改管理员密码</h3><p>修改后，所有已登录会话都会退出。</p></div></div><form id="password-form"><label>当前密码<input name="old_password" type="password" required autocomplete="current-password" maxlength="256"></label><label>新密码<input name="new_password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少 12 个字符"></label><label>再次输入新密码<input name="confirm_password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><div class="form-footer"><button class="primary" type="submit">更新密码</button></div></form></section><div class="form-grid"><section class="card"><div class="card-head"><div><h3>中控面板更新</h3></div></div><div id="update-status">${renderUpdateStatus()}</div><div class="form-footer"><button type="button" data-action="check-update">检查更新</button><button type="button" class="primary" data-action="apply-update" ${canApply?'':'disabled'}>${info&&info.same_content?'强制重新安装':'立即更新并重启'}</button></div></section><section class="card"><div class="card-head"><div><h3>数据备份</h3></div></div><p class="muted">备份包含代理认证资料，请妥善保管。</p><div class="form-footer"><a class="inline-link" href="/api/admin/backup">下载数据库备份 ↓</a></div></section><section class="card"><div class="card-head"><div><h3>统计时区</h3></div></div><form id="timezone-form"><label>时区偏移（分钟）<input name="timezone_offset" type="number" min="-720" max="840" step="15" value="${Number(state.settings.timezone_offset)}" required></label><p class="form-help">UTC+8 = 480；UTC = 0。明细保留 100 天，累计永久保留。</p><div class="form-footer"><button type="submit">保存时区</button></div></form></section><section class="card"><div class="card-head"><h3>行为记录保留</h3></div><form id="activity-retention-form"><div class="form-row"><label>明细（天）<input name="activity_detail_days" type="number" min="1" max="30" value="${Number(state.settings.activity_detail_days||7)}" required></label><label>汇总（天）<input name="activity_summary_days" type="number" min="1" max="90" value="${Number(state.settings.activity_summary_days||90)}" required></label></div><div class="form-footer"><button type="submit">保存期限</button></div></form></section></div></div>`;}
+function renderSettings(){const info=state.updateInfo;const canApply=Boolean(info&&info.can_write);$('content').innerHTML=`<div class="settings-grid"><section class="card"><div class="card-head"><div><h3>修改管理员密码</h3><p>修改后，所有已登录会话都会退出。</p></div></div><form id="password-form"><label>当前密码<input name="old_password" type="password" required autocomplete="current-password" maxlength="256"></label><label>新密码<input name="new_password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少 12 个字符"></label><label>再次输入新密码<input name="confirm_password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><div class="form-footer"><button class="primary" type="submit">更新密码</button></div></form></section><div class="form-grid"><section class="card"><div class="card-head"><div><h3>中控面板更新</h3></div></div><div id="update-status">${renderUpdateStatus()}</div><div class="form-footer"><button type="button" data-action="check-update">检查更新</button><button type="button" class="primary" data-action="apply-update" ${canApply?'':'disabled'}>${info&&info.same_content?'强制重新安装':'立即更新并重启'}</button></div></section><section class="card"><div class="card-head"><div><h3>数据备份</h3></div></div><p class="muted">备份包含代理认证资料，请妥善保管。</p><div class="form-footer"><a class="inline-link" href="/api/admin/backup">下载数据库备份 ↓</a></div></section><section class="card"><div class="card-head"><div><h3>统计时区</h3></div></div><form id="timezone-form"><label>时区偏移（分钟）<input name="timezone_offset" type="number" min="-720" max="840" step="15" value="${Number(state.settings.timezone_offset)}" required></label><p class="form-help">UTC+8 = 480；UTC = 0。流量明细按天保留 180 天。</p><div class="form-footer"><button type="submit">保存时区</button></div></form></section><section class="card"><div class="card-head"><h3>行为记录保留</h3></div><form id="activity-retention-form"><label>保留天数（1–90 天）<input name="activity_retention_days" type="number" min="1" max="90" value="${Number(state.settings.activity_retention_days||30)}" required></label><div class="form-footer"><button type="submit">保存期限</button></div></form></section></div></div>`;}
 function render() {
   let status = state.view === 'overview' ? state.overview : null;
   if (state.view === 'nodes' || state.view === 'users') {
     const active = state.nodes.filter(node => node.status === 'active');
     status = {
-      pending_nodes: state.nodes.filter(node => node.status === 'created' || node.status === 'pending').length,
+      pending_nodes: state.nodes.filter(node => node.status === 'unjoined').length,
       unsynced_nodes: active.filter(node => node.revision !== node.applied_revision).length,
-      error_nodes: active.filter(node => node.last_error || node.sample_error).length
+      error_nodes: active.filter(node => node.last_error).length
     };
   }
   const messages = [];
-  if (status?.pending_nodes) messages.push(`${status.pending_nodes} 台服务器正在完成自动接入。`);
+  if (status?.pending_nodes) messages.push(`${status.pending_nodes} 台服务器等待接入。`);
   if (status?.unsynced_nodes) messages.push(`${status.unsynced_nodes} 台服务器的配置等待同步。`);
   if (status?.error_nodes) messages.push(`${status.error_nodes} 台服务器需要处理，请查看服务器详情。`);
   $('notice').hidden = !messages.length;
@@ -233,7 +219,7 @@ async function refresh(force=false){
     });
     if(task.view==='settings'){
       const input=$('timezone-form')?.elements.namedItem('timezone_offset');if(input&&!state.settingsDirty)input.value=state.settings.timezone_offset;
-      if(!state.activityRetentionDirty){for(const key of ['activity_detail_days','activity_summary_days']){const input=$('activity-retention-form')?.elements.namedItem(key);if(input)input.value=state.settings[key];}}
+      if(!state.activityRetentionDirty){const input=$('activity-retention-form')?.elements.namedItem('activity_retention_days');if(input)input.value=state.settings.activity_retention_days;}
       $('notice').hidden=true;
     }else if(task.view==='subscriptions'){
       renderSubscriptions(true);
@@ -249,27 +235,7 @@ async function refresh(force=false){
 }
 function modal(title,body,large=false){$('modal-title').textContent=title;$('modal-body').innerHTML=body;$('modal').className=large?'large':'';if(!$('modal').open)$('modal').showModal();}
 function clearSyncFollowup(){if(state.syncFollowup){clearTimeout(state.syncFollowup.timer);state.syncFollowup.controller?.abort();state.syncFollowup=null;}}
-function followSync(){
-  clearSyncFollowup();if(!['users','nodes','overview'].includes(state.view))return;
-  const task={epoch:state.epoch,view:state.view,remaining:8,timer:null,controller:null};state.syncFollowup=task;
-  const check=async()=>{
-    if(state.syncFollowup!==task||task.epoch!==state.epoch||task.view!==state.view||document.hidden||$('modal').open||!state.session){clearSyncFollowup();return;}
-    task.controller=new AbortController();
-    try{
-      const data=await api('/api/admin/nodes','GET',undefined,{signal:task.controller.signal});
-      if(state.syncFollowup!==task||task.epoch!==state.epoch||task.view!==state.view)return;
-      state.nodes=data.nodes;
-      const pending=data.nodes.some(node=>node.status==='active'&&node.revision!==node.applied_revision);
-      if(task.view==='overview'){if(!pending)await refresh(true);}else if(task.view==='nodes')renderNodes();else{
-        const versions=new Map(data.nodes.map(node=>[node.id,node]));
-        for(const user of state.users)user.nodes=user.nodes.map(node=>({...node,...(versions.get(node.id)||{})}));renderUsers();
-      }
-      if(!pending||--task.remaining<=0){clearSyncFollowup();return;}
-      task.timer=setTimeout(check,1200);
-    }catch(error){if(state.syncFollowup===task)clearSyncFollowup();}
-  };
-  task.timer=setTimeout(check,800);
-}
+function followSync(){clearSyncFollowup();toast('已保存，节点将在约 60 秒内自动同步');}
 function clearTraffic(){state.trafficTask?.controller.abort();state.trafficTask=null;state.trafficUser=null;}
 function clearSubscription(){state.subscriptionTask?.controller.abort();state.subscriptionTask=null;}
 function closeModal(){clearTraffic();clearSubscription();if($('modal').open)$('modal').close();$('modal-body').innerHTML='';}
@@ -340,7 +306,7 @@ async function showTraffic(uid,selectedMonth){
     return false;
   }finally{if(state.trafficTask===task)state.trafficTask=null;}
 }
-function nodeDetail(n){modal(n.name+' · 详情',`<div class="form-grid"><div>${nodeBadge(n)}</div><div class="node-line"><span>服务器 ID</span><b class="mono">${esc(n.id)}</b></div><div class="node-line"><span>主机名</span><b>${esc(n.hostname||'—')}</b></div><div class="node-line"><span>Agent 版本</span><b>${esc(n.agent_version||'—')}</b></div><div class="node-line"><span>最后心跳</span><b>${stamp(n.last_seen)}</b></div><div class="node-line"><span>最后采集</span><b>${stamp(n.last_sample_at)}</b></div><div class="node-line"><span>已应用 / 目标版本</span><b>${n.applied_revision} / ${n.revision}</b></div>${n.last_error?`<div class="node-error">${esc(n.last_error)}</div>`:''}${n.sample_error?`<div class="node-error">${esc(n.sample_error)}</div>`:''}<div><h3>注册时的入口信息</h3>${n.inbounds.length?`<div class="table-scroll"><table><thead><tr><th>名称</th><th>类型</th><th>端口</th></tr></thead><tbody>${n.inbounds.map(i=>`<tr><td>${esc(i.name)}</td><td>${esc(i.type)}</td><td>${Number(i.port)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted small">注册时没有入口节点。</p>'}</div>${['revoked','detached'].includes(n.status)?'<p class="inline-note">中控已停止接受此服务器的同步。服务器上保留的代理配置可能仍在运行，需在节点本机确认。</p>':''}<div class="form-footer"><button data-action="close-modal">关闭</button></div></div>`);}
+function nodeDetail(n){modal(n.name+' · 详情',`<div class="form-grid"><div>${nodeBadge(n)}</div><div class="node-line"><span>服务器 ID</span><b class="mono">${esc(n.id)}</b></div><div class="node-line"><span>主机名</span><b>${esc(n.hostname||'—')}</b></div><div class="node-line"><span>Agent 版本</span><b>${esc(n.agent_version||'—')}</b></div><div class="node-line"><span>最后心跳</span><b>${stamp(n.last_seen)}</b></div><div class="node-line"><span>已应用 / 目标版本</span><b>${n.applied_revision} / ${n.revision}</b></div>${n.last_error?`<div class="node-error">${esc(n.last_error)}</div>`:''}<div><h3>注册时的入口信息</h3>${n.inbounds.length?`<div class="table-scroll"><table><thead><tr><th>名称</th><th>类型</th><th>端口</th></tr></thead><tbody>${n.inbounds.map(i=>`<tr><td>${esc(i.name)}</td><td>${esc(i.type)}</td><td>${Number(i.port)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted small">注册时没有入口节点。</p>'}</div>${['revoked','detached'].includes(n.status)?'<p class="inline-note">中控已停止接受此服务器的同步。服务器上保留的代理配置可能仍在运行，需在节点本机确认。</p>':''}<div class="form-footer"><button data-action="close-modal">关闭</button></div></div>`);}
 async function action(button){
   const key=button.dataset.action,id=button.dataset.id;if(!key)return;
   if(['show-secret','copy','close-modal','join-done'].includes(key)){
@@ -355,11 +321,8 @@ async function action(button){
     if(key==='new-node')newNode();
     if(key==='edit-user'||key==='quota-user'){const [user,nodes]=await Promise.all([api('/api/admin/users/'+id),api('/api/admin/nodes')]);state.nodes=nodes.nodes;userForm(user);if(key==='quota-user')document.querySelector('#user-form input[name="quota_gib"]')?.focus();}
     if(key==='activity-user'){
-      state.activityFilter={...state.activityFilter,user_id:id,page:1};state.activity=null;
+      state.activityFilter={...state.activityFilter,user_id:id};state.activity=null;
       await setView('activity');
-    }
-    if(key==='activity-prev'||key==='activity-next'){
-      state.activityFilter.page=Math.max(1,(state.activity?.page||1)+(key==='activity-next'?1:-1));await refresh(true);
     }
     if(key==='traffic')await showTraffic(id);
     if(key==='subscription')await showSubscription(id);
@@ -397,8 +360,7 @@ async function action(button){
     const changes={
       'delete-node':['','归档并撤销此服务器授权？保留历史流量。离线代理可能仍在运行。'],
       'restore-node':['restore','恢复为未绑定服务器？需要重新签发接入码。'],
-      'revoke-node':['revoke','解绑并停用此服务器授权？保留历史流量。离线代理可能仍在运行。'],
-      'resolve-node':['resolve','请先核对备份时间和历史用量。确认以中控用户配置覆盖节点？缺失的历史用量无法自动恢复。']
+      'revoke-node':['revoke','解绑并停用此服务器授权？保留历史流量。离线代理可能仍在运行。']
     };
     if(Object.hasOwn(changes,key)){
       const [action,tip]=changes[key];if(!confirm(tip))return;
@@ -421,12 +383,12 @@ document.addEventListener('submit',async event=>{
       if(await showSubscription(form.dataset.id,{subscription_name:data.get('subscription_name'),subscription_enabled:data.has('subscription_enabled'),subscription_expires_at:expires}))toast('订阅设置已保存');
     }
     if(form.id==='activity-filter-form'){
-      state.activityFilter={user_id:data.get('user_id')||'',node_id:data.get('node_id')||'',hours:Number(data.get('hours')),q:data.get('q')||'',page:1};
+      state.activityFilter={user_id:data.get('user_id')||'',node_id:data.get('node_id')||'',days:Number(data.get('days')),q:data.get('q')||''};
       await refresh(true);
     }
     if(form.id==='activity-retention-form'){
-      const body={activity_detail_days:Number(data.get('activity_detail_days')),activity_summary_days:Number(data.get('activity_summary_days'))};
-      await api('/api/admin/settings','POST',body);state.settings={...state.settings,...body};state.activityRetentionDirty=Object.keys(body).some(key=>Number(form.elements.namedItem(key).value)!==body[key]);toast('行为保留期限已保存');
+      const body={activity_retention_days:Number(data.get('activity_retention_days'))};
+      await api('/api/admin/settings','POST',body);state.settings={...state.settings,...body};state.activityRetentionDirty=Number(form.elements.namedItem('activity_retention_days').value)!==body.activity_retention_days;toast('行为保留期限已保存');
     }
     if(form.id==='subscription-template-form'){
       const body={node_name_template:data.get('node_name_template'),clash_template:data.get('clash_template')};

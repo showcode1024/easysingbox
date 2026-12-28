@@ -3,7 +3,8 @@ import importlib.util
 import ipaddress
 import json
 from pathlib import Path
-import secrets
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -58,38 +59,37 @@ class CenterHTTPAndRegressionTest(unittest.TestCase):
             conn.close()
 
     def test_auth_csrf_host_and_backup_audit(self):
-        # Bad Host header rejected
         status, _, _ = self._req("GET", "/api/admin/overview", headers={"Host": "evil.example"})
         self.assertEqual(status, 400)
 
-        # Unauthenticated healthz allowed
-        status, hdrs, raw = self._req("GET", "/healthz")
+        status, _, raw = self._req("GET", "/healthz")
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(raw)["ok"])
 
-        # Login with wrong Origin rejected
         status, _, _ = self._req("POST", "/api/auth/login", {"username": "admin", "password": self.password}, {"Origin": "http://evil.example"})
         self.assertEqual(status, 403)
 
-        # Valid login
         status, hdrs, raw = self._req("POST", "/api/auth/login", {"username": "admin", "password": self.password}, {"Origin": self.origin})
         self.assertEqual(status, 200)
         session = json.loads(raw)
         cookie = hdrs["Set-Cookie"].split(";", 1)[0]
 
-        # Mutation without CSRF rejected
         status, _, _ = self._req("POST", "/api/admin/nodes", {"name": "n1"}, {"Cookie": cookie, "Origin": self.origin})
         self.assertEqual(status, 403)
 
-        # Mutation with CSRF succeeds
         status, _, raw = self._req("POST", "/api/admin/nodes", {"name": "n1"}, {"Cookie": cookie, "Origin": self.origin, "X-CSRF-Token": session["csrf"]})
         self.assertEqual(status, 201)
 
-        # Backup download writes audit log entry
         status, _, _ = self._req("GET", "/api/admin/backup", headers={"Cookie": cookie})
         self.assertEqual(status, 200)
         actions = [r["action"] for r in self.store.logs()["logs"]]
         self.assertIn("center.backup", actions)
+
+        # Removed v1 endpoints return 404 (checked with admin headers so auth doesn't mask routing).
+        admin_hdrs = {"Cookie": cookie, "Origin": self.origin, "X-CSRF-Token": session["csrf"]}
+        for path in ("/api/agent/wait", "/api/agent/preflight", "/api/agent/registration", "/api/agent/revoked", "/api/agent/activity"):
+            status, _, _ = self._req("POST", path, {}, admin_hdrs)
+            self.assertEqual(status, 404, f"{path} should be removed")
 
     def test_updater_ssrf_cgnat_and_dev_redirect_guard(self):
         self.assertTrue(center._is_disallowed_ip(ipaddress.ip_address("100.64.0.1")))
@@ -100,11 +100,10 @@ class CenterHTTPAndRegressionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             center.normalize_update_url("http://example.com/center-panel.py", dev=False)
 
-    def test_updater_apply_never_copies_live_db(self):
+    def test_updater_lock_and_marker(self):
         fake_script = Path(self.dir) / "remote.py"
         bundle_path = ROOT / "center-panel.py"
         self.assertTrue(center.UPDATE_MARKER in bundle_path.read_text(encoding="utf-8"))
-        # Verify updater lock contention
         upd = center.Updater(fake_script, "https://example.com/center-panel.py", dev=False)
         upd._lock.acquire()
         try:
@@ -114,68 +113,17 @@ class CenterHTTPAndRegressionTest(unittest.TestCase):
         finally:
             upd._lock.release()
 
-    def test_wait_slot_per_node_quota(self):
-        self.assertTrue(self.server.acquire_wait_slot("n_1"))
-        self.assertTrue(self.server.acquire_wait_slot("n_1"))
-        self.assertFalse(self.server.acquire_wait_slot("n_1"))
-        self.assertTrue(self.server.acquire_wait_slot("n_2"))
-        self.server.release_wait_slot("n_1")
-        self.assertTrue(self.server.acquire_wait_slot("n_1"))
-        for nid in ("n_1", "n_1", "n_2"):
-            self.server.release_wait_slot(nid)
-
-    def test_sync_validation_duplicate_batch_and_clash_template_indent(self):
-        node = self.store.create_node("A", "admin")
-        token = secrets.token_urlsafe(32)
-        rid = secrets.token_hex(16)
-        self.store.register({
-            "protocol": 1, "node_id": node["node_id"], "join_code": node["join_code"],
-            "registration_id": rid, "node_token": token, "users": [], "inbounds": [],
-        })
-        # Non-string managed_digest / address_code return 400 (not 500 or false conflict)
-        with self.assertRaises(center.APIError) as ctx:
-            self.store.sync({"protocol": 1, "node_id": node["node_id"], "applied_revision": 1, "managed_digest": {"bad": 1}}, token)
-        self.assertEqual(ctx.exception.status, 400)
-        with self.assertRaises(center.APIError) as ctx:
-            self.store.sync({"protocol": 1, "node_id": node["node_id"], "applied_revision": 1, "address_code": ["bad"]}, token)
-        self.assertEqual(ctx.exception.status, 400)
-
-        # Non-string previous_binding returns 400
-        fresh_node = self.store.create_node("Pre", "admin")
-        with self.assertRaises(center.APIError) as ctx:
-            self.store.preflight({"protocol": 1, "join_code": fresh_node["join_code"], "nonce": "a" * 32, "previous_binding": {}}, self.origin)
-        self.assertEqual(ctx.exception.status, 400)
-
-        # Duplicate (epoch, seq) in same sync request must be acked only once
-        dup_batch = {"epoch": "epoch1234", "seq": 1, "rows": []}
-        res = self.store.sync({
-            "protocol": 1, "node_id": node["node_id"], "applied_revision": 1,
-            "service_running": True, "pending_batches": 1, "batches": [dup_batch, dup_batch],
-        }, token)
-        self.assertEqual(len(res["ack"]), 1)
-        self.assertEqual(len(res["rejected"]), 1)
-
-        # Indented {{proxies}} placeholder must be rejected
+    def test_settings_validation_and_templates(self):
         with self.assertRaises(center.APIError) as ctx:
             self.store.save_settings({"clash_template": "proxies:\n  {{proxies}}\n"}, "admin")
         self.assertEqual(ctx.exception.status, 400)
-
-    def test_reissue_join_clears_stale_telemetry(self):
-        node = self.store.create_node("B", "admin")
-        with self.store.transaction() as db:
-            db.execute(
-                "UPDATE nodes SET status='detached',sample_error='old',service_running=1,pending_batches=9,pending_bytes=999,batch_error='e',rejected=2,inventory_error='ie' WHERE id=?",
-                (node["node_id"],),
-            )
-        self.store.reissue_join(node["node_id"], "admin")
-        row = self.store.list_nodes()["nodes"][0]
-        self.assertEqual(row["sample_error"], "")
-        self.assertEqual(row["pending_batches"], 0)
-        self.assertEqual(row["pending_bytes"], 0)
-        self.assertEqual(row["rejected"], 0)
+        with self.assertRaises(center.APIError) as ctx:
+            self.store.save_settings({"activity_retention_days": 91}, "admin")
+        self.assertEqual(ctx.exception.status, 400)
+        self.store.save_settings({"activity_retention_days": 14}, "admin")
+        self.assertEqual(self.store.settings()["activity_retention_days"], 14)
 
     def test_bundled_script_matches_center_package(self):
-        import subprocess, sys
         proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_center.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
@@ -204,7 +152,6 @@ class CenterHTTPAndRegressionTest(unittest.TestCase):
         self.assertIn('supervisor="supervise-daemon"', openrc)
         self.assertIn("respawn_delay=5", openrc)
         self.assertIn("respawn_max=0", openrc)
-        self.assertNotIn('command_background="yes"', openrc)
 
         openrc_fallback = center.render_center_openrc_script(
             "/usr/bin/python3", "/opt/center-panel.py", "/var/lib/singbox-center",

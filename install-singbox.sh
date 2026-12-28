@@ -465,58 +465,88 @@ get_latest_version() {
   echo "$version"
 }
 
-# 统一安装入口：下载自编译 tar.gz → 校验 SHA256 → 安装到 ${CORE_BIN_FILE}
-# 可用 SINGBOX_VERSION=x.y.z 指定版本；否则取仓库最新 Release，取不到时用内置默认版本。
-install_singbox_release() {
-  local arch version base tar_name tmp_dir tar_file sums_file expect actual found_bin stage
+# 统一从 GitHub Release 下载二进制 tar.gz，强制 SHA256SUMS 校验并原子切换。
+install_github_release() {
+  local kind="$1"
+  local arch version tag_prefix repo fallback bin_name dest fatal=0
+  local base tar_name tmp_dir tar_file sums_file expect actual found_bin
 
-  arch="$(normalize_arch)"
-  tmp_dir="$(new_work_dir)"
-
-  version="${SINGBOX_VERSION:-}"
-  [ -n "$version" ] || version="$(get_latest_version)"
-  if ! valid_version "$version"; then
-    warn "无法获取最新版本号，默认安装 ${SINGBOX_FALLBACK_VERSION} 版本。"
-    version="$SINGBOX_FALLBACK_VERSION"
+  if [ "$kind" = "core" ]; then
+    repo="$SINGBOX_REPO"
+    tag_prefix="v"
+    fallback="$SINGBOX_FALLBACK_VERSION"
+    bin_name="sing-box"
+    dest="$CORE_BIN_FILE"
+    version="${SINGBOX_VERSION:-}"
+    [ -n "$version" ] || version="$(get_latest_version)"
+    fatal=1
+  else
+    [ -z "$TEST_ROOT" ] || { err "隔离测试模式禁止联网下载 singbox-plus。"; return 1; }
+    repo="$SINGBOX_PLUS_REPO"
+    tag_prefix="singbox-plus-v"
+    fallback="$SINGBOX_PLUS_FALLBACK_VERSION"
+    bin_name="singbox-plus"
+    dest="$SINGBOX_PLUS_BIN"
+    version="${SINGBOX_PLUS_VERSION:-}"
+    [ -n "$version" ] || version="$(get_latest_singbox_plus_version)"
   fi
 
-  tar_name="sing-box-${version}-linux-${arch}.tar.gz"
-  base="https://github.com/${SINGBOX_REPO}/releases/download/v${version}"
+  arch="$(normalize_arch)"
+  tmp_dir="$(new_work_dir)" || return 1
+  if ! valid_version "$version"; then
+    warn "无法获取 ${bin_name} 最新版本号，默认安装 ${fallback} 版本。"
+    version="$fallback"
+  fi
+
+  tar_name="${bin_name}-${version}-linux-${arch}.tar.gz"
+  base="https://github.com/${repo}/releases/download/${tag_prefix}${version}"
   tar_file="${tmp_dir}/${tar_name}"
   sums_file="${tmp_dir}/SHA256SUMS"
 
-  info "正在下载自编译 sing-box ${version} / ${arch}"
-  curl --proto '=https' --tlsv1.2 -fL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 --retry 3 -o "$tar_file" "${base}/${tar_name}" \
-    || die "sing-box 下载失败：${base}/${tar_name}"
-
-  # SHA256 校验（严格 fail-closed，不允许跳过校验）
-  if curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$sums_file" "${base}/SHA256SUMS" 2>/dev/null; then
-    expect="$(awk -v f="$tar_name" '{n=$2; sub(/^\.\//,"",n); sub(/^\*/,"",n); if (n==f) {print $1; exit}}' "$sums_file")"
-    actual="$(sha256sum "$tar_file" | awk '{print $1}')"
-    if [ -z "$expect" ]; then
-      rm -rf "$tmp_dir"
-      die "SHA256SUMS 中缺少 ${tar_name} 校验记录，已拒绝安装。"
-    elif ! [[ "$expect" =~ ^[0-9a-fA-F]{64}$ ]] || ! [[ "$actual" =~ ^[0-9a-fA-F]{64}$ ]] || [ "${expect,,}" != "${actual,,}" ]; then
-      rm -rf "$tmp_dir"
-      die "sing-box 压缩包 SHA256 校验失败（期望 ${expect:-缺失}，实际 ${actual:-未知}）。"
-    else
-      ok "SHA256 校验通过。"
-    fi
-  else
+  info "正在下载 ${bin_name} ${version} / ${arch}"
+  if ! curl --proto '=https' --tlsv1.2 -fL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 --retry 3 -o "$tar_file" "${base}/${tar_name}"; then
     rm -rf "$tmp_dir"
-    die "无法下载 sing-box SHA256SUMS 校验文件，已拒绝安装。"
+    if [ "$fatal" = 1 ]; then die "${bin_name} 下载失败：${base}/${tar_name}"; fi
+    err "${bin_name} 下载失败：${base}/${tar_name}"; return 1
   fi
 
-  tar -xzf "$tar_file" -C "$tmp_dir" || die "sing-box 解压失败。"
+  if ! curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$sums_file" "${base}/SHA256SUMS" 2>/dev/null; then
+    rm -rf "$tmp_dir"
+    if [ "$fatal" = 1 ]; then die "无法下载 ${bin_name} SHA256SUMS 校验文件，已拒绝安装。"; fi
+    err "无法下载 ${bin_name} SHA256SUMS 校验文件，已拒绝安装。"; return 1
+  fi
 
-  found_bin="$(find "$tmp_dir" -type f -name sing-box | head -n 1)"
-  [ -n "$found_bin" ] || die "下载包里未找到 sing-box 可执行文件。"
+  expect="$(awk -v f="$tar_name" '{n=$2; sub(/^\.\//,"",n); sub(/^\*/,"",n); if (n==f) {print $1; exit}}' "$sums_file")"
+  actual="$(sha256sum "$tar_file" | awk '{print $1}')"
+  if [ -z "$expect" ] || ! [[ "$expect" =~ ^[0-9a-fA-F]{64}$ ]] || ! [[ "$actual" =~ ^[0-9a-fA-F]{64}$ ]] || [ "${expect,,}" != "${actual,,}" ]; then
+    rm -rf "$tmp_dir"
+    if [ "$fatal" = 1 ]; then die "${bin_name} SHA256 校验失败（期望 ${expect:-缺失}，实际 ${actual:-未知}）。"; fi
+    err "${bin_name} SHA256 校验失败（期望 ${expect:-缺失}，实际 ${actual:-未知}）。"; return 1
+  fi
+  ok "${bin_name} SHA256 校验通过。"
 
-  mkdir -p "$(dirname "$CORE_BIN_FILE")"
-  stage="${CORE_BIN_FILE}.new.${WORK_TAG}"
-  activate_binary "$found_bin" "$CORE_BIN_FILE" "$version" || die "候选核心不可用，保留原程序。"
+  if ! tar -xzf "$tar_file" -C "$tmp_dir"; then
+    rm -rf "$tmp_dir"
+    if [ "$fatal" = 1 ]; then die "${bin_name} 解压失败。"; fi
+    err "${bin_name} 解压失败。"; return 1
+  fi
+
+  found_bin="$(find "$tmp_dir" -type f -name "$bin_name" | head -n 1)"
+  if [ -z "$found_bin" ]; then
+    rm -rf "$tmp_dir"
+    if [ "$fatal" = 1 ]; then die "下载包里未找到 ${bin_name} 可执行文件。"; fi
+    err "下载包里未找到 ${bin_name} 可执行文件。"; return 1
+  fi
+
+  mkdir -p "$(dirname "$dest")" || { rm -rf "$tmp_dir"; return 1; }
+  if ! activate_binary "$found_bin" "$dest" "$version"; then
+    rm -rf "$tmp_dir"
+    if [ "$fatal" = 1 ]; then die "候选核心不可用，保留原程序。"; fi
+    err "候选辅助程序不匹配，保留原版本。"; return 1
+  fi
   rm -rf "$tmp_dir"
   hash -r 2>/dev/null || true
+  ok "${bin_name} ${version} 校验完成。"
 }
 
 singbox_plus_works() {
@@ -560,68 +590,6 @@ get_latest_singbox_plus_version() {
   echo "$version"
 }
 
-# 下载 singbox-plus Release 并强制校验 SHA256SUMS（失败返回 1，不 die，便于上层决定回滚）
-install_singbox_plus_release() {
-  local arch version base tar_name tmp_dir tar_file sums_file expect actual found_bin stage
-
-  [ -z "$TEST_ROOT" ] || { err "隔离测试模式禁止联网下载 singbox-plus。"; return 1; }
-  arch="$(normalize_arch)"
-  tmp_dir="$(new_work_dir)" || return 1
-
-  version="${SINGBOX_PLUS_VERSION:-}"
-  [ -n "$version" ] || version="$(get_latest_singbox_plus_version)"
-  if ! valid_version "$version"; then
-    warn "无法获取 singbox-plus 最新版本号，默认安装 ${SINGBOX_PLUS_FALLBACK_VERSION} 版本。"
-    version="$SINGBOX_PLUS_FALLBACK_VERSION"
-  fi
-
-  tar_name="singbox-plus-${version}-linux-${arch}.tar.gz"
-  base="https://github.com/${SINGBOX_PLUS_REPO}/releases/download/singbox-plus-v${version}"
-  tar_file="${tmp_dir}/${tar_name}"
-  sums_file="${tmp_dir}/SHA256SUMS"
-
-  info "正在下载 singbox-plus ${version} / ${arch}"
-  if ! curl --proto '=https' --tlsv1.2 -fL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 --retry 3 -o "$tar_file" "${base}/${tar_name}"; then
-    err "singbox-plus 下载失败：${base}/${tar_name}"
-    rm -rf "$tmp_dir"
-    return 1
-  fi
-
-  if ! curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$sums_file" "${base}/SHA256SUMS"; then
-    err "无法下载 singbox-plus 官方 SHA256SUMS 校验文件，已拒绝安装。"
-    rm -rf "$tmp_dir"
-    return 1
-  fi
-
-  expect="$(awk -v f="$tar_name" '{n=$2; sub(/^\.\//,"",n); sub(/^\*/,"",n); if (n==f) {print $1; exit}}' "$sums_file")"
-  actual="$(sha256sum "$tar_file" | awk '{print $1}')"
-  if ! [[ "$expect" =~ ^[0-9a-fA-F]{64}$ ]] || ! [[ "$actual" =~ ^[0-9a-fA-F]{64}$ ]] || [ "${expect,,}" != "${actual,,}" ]; then
-    err "singbox-plus SHA256 校验失败（期望 ${expect:-缺失}，实际 ${actual:-未知}），已拒绝安装。"
-    rm -rf "$tmp_dir"
-    return 1
-  fi
-  ok "singbox-plus SHA256 校验通过。"
-
-  if ! tar -xzf "$tar_file" -C "$tmp_dir"; then
-    err "singbox-plus 解压失败。"
-    rm -rf "$tmp_dir"
-    return 1
-  fi
-
-  found_bin="$(find "$tmp_dir" -type f -name singbox-plus | head -n 1)"
-  if [ -z "$found_bin" ]; then
-    err "下载包里未找到 singbox-plus 可执行文件。"
-    rm -rf "$tmp_dir"
-    return 1
-  fi
-
-  mkdir -p "$(dirname "$SINGBOX_PLUS_BIN")" || { rm -rf "$tmp_dir"; return 1; }
-  stage="${SINGBOX_PLUS_BIN}.new.${WORK_TAG}"
-  activate_binary "$found_bin" "$SINGBOX_PLUS_BIN" "$version" || { rm -rf "$tmp_dir"; err "候选辅助程序不匹配，保留原版本。"; return 1; }
-  rm -rf "$tmp_dir"
-  ok "singbox-plus $version 校验完成。"
-}
-
 ensure_singbox_plus() {
   local force="${1:-}"
   if [ "$force" != "force" ] && singbox_plus_works "$SINGBOX_PLUS_BIN"; then
@@ -630,21 +598,21 @@ ensure_singbox_plus() {
   if [ -e "$SINGBOX_PLUS_BIN" ] && ! singbox_plus_works "$SINGBOX_PLUS_BIN"; then
     warn "检测到 singbox-plus 存在但无法运行，将重新安装。"
   fi
-  install_singbox_plus_release
+  install_github_release plus
 }
 
 # Keep downloads and repository checks out of the shared configuration lock.
 prepare_releases() {
   local force="$1" cur_ver="" latest_ver=""
   CANDIDATES="$(new_work_dir)" || return 1
-  if [ "$force" = force ] || ! singbox_bin_works; then install_singbox_release || return 1; fi
+  if [ "$force" = force ] || ! singbox_bin_works; then install_github_release core || return 1; fi
   if ! singbox_plus_works; then
-    install_singbox_plus_release || return 1
+    install_github_release plus || return 1
   elif [ "$force" != install ]; then
     cur_ver="$(singbox_plus_current_version)"
     latest_ver="${SINGBOX_PLUS_VERSION:-$(get_latest_singbox_plus_version)}"
     if valid_version "$latest_ver" && [ "$cur_ver" != "$latest_ver" ]; then
-      SINGBOX_PLUS_VERSION="$latest_ver" install_singbox_plus_release || return 1
+      SINGBOX_PLUS_VERSION="$latest_ver" install_github_release plus || return 1
     fi
   fi
   PREPARED="$CANDIDATES"
@@ -3656,13 +3624,15 @@ normalize_domain() {
   printf '%s' "$d"
 }
 
-direct_add() {
+domain_list_add() {
   need_state
+  local field="$1" label="$2" other="blocked_domains"
+  [ "$field" = "direct_domains" ] || other="direct_domains"
 
   local raw_input item domain domains_json
   local -a new_domains=()
 
-  read_line "请输入要直连的域名，多个用空格或逗号，0 返回: " raw_input
+  read_line "请输入要${label}的域名，多个用空格或逗号，0 返回: " raw_input
   raw_input="$(split_input "$raw_input")"
   local -a raw_items=()
   if [ -z "$raw_input" ] || [ "$raw_input" = "0" ]; then return "$CANCEL_RC"; fi
@@ -3675,8 +3645,8 @@ direct_add() {
       warn "忽略无效域名格式：${item}（中文域名请填写 punycode 形式）"
       continue
     fi
-    if jq -e --arg d "$domain" '.direct_domains | index($d)' "$STATE_FILE" >/dev/null 2>&1; then
-      info "域名已在直连列表中，跳过：$domain"
+    if jq -e --arg f "$field" --arg d "$domain" '.[$f] | index($d)' "$STATE_FILE" >/dev/null 2>&1; then
+      info "域名已在${label}列表中，跳过：$domain"
       continue
     fi
     if [[ " ${new_domains[*]:-} " == *" ${domain} "* ]]; then
@@ -3691,35 +3661,34 @@ direct_add() {
   fi
 
   domains_json="$(printf '%s\n' "${new_domains[@]}" | jq -R . | jq -s .)"
-  state_build --argjson ds "$domains_json" '.direct_domains += $ds | .direct_domains |= unique | .blocked_domains = ((.blocked_domains//[]) - $ds)'
+  state_build --arg f "$field" --arg o "$other" --argjson ds "$domains_json" \
+    '.[$f] = ((.[$f] // []) + $ds | unique) | .[$o] = ((.[$o] // []) - $ds)'
   apply_state
-  ok "已批量直连 ${#new_domains[@]} 个域名: ${new_domains[*]}"
+  ok "已批量${label} ${#new_domains[@]} 个域名: ${new_domains[*]}"
 }
 
-direct_remove() {
+domain_list_remove() {
   need_state
-
+  local field="$1" label="$2"
   local count raw_indices idx real_idx remove_json
-  local -a all_domains=()
-  local -a remove_domains=()
-  local -a seen=()
+  local -a all_domains=() remove_domains=() seen=()
 
-  mapfile -t all_domains < <(jq -r '.direct_domains[]?' "$STATE_FILE")
+  mapfile -t all_domains < <(jq -r --arg f "$field" '.[$f][]?' "$STATE_FILE")
   count="${#all_domains[@]}"
   if [ "$count" -eq 0 ]; then
-    warn "直连列表为空。"
+    warn "${label}列表为空。"
     return "$CANCEL_RC"
   fi
 
-  read_line "请输入要解除直连的序号，all 清空，0 取消: " raw_indices
+  read_line "请输入要解除${label}的序号，all 清空，0 取消: " raw_indices
   raw_indices="$(split_input "$raw_indices")"
   if [ -z "$raw_indices" ] || [ "$raw_indices" = "0" ]; then return "$CANCEL_RC"; fi
 
   if [ "${raw_indices,,}" = "all" ]; then
-    confirm_or_cancel "确认清空全部 ${count} 个已直连域名吗？输入 y 确认: " || return $?
-    state_build '.direct_domains = []'
+    confirm_or_cancel "确认清空全部 ${count} 个已${label}域名吗？输入 y 确认: " || return $?
+    state_build --arg f "$field" '.[$f] = []'
     apply_state
-    ok "已清空全部直连域名。"
+    ok "已清空全部${label}域名。"
     return 0
   fi
 
@@ -3742,102 +3711,10 @@ direct_remove() {
   fi
 
   remove_json="$(printf '%s\n' "${remove_domains[@]}" | jq -R . | jq -s .)"
-  state_build --argjson rm_list "$remove_json" \
-    '.direct_domains |= map(select(. as $d | $rm_list | index($d) | not))'
+  state_build --arg f "$field" --argjson rm_list "$remove_json" \
+    '.[$f] |= map(select(. as $d | $rm_list | index($d) | not))'
   apply_state
-  ok "已解除直连 (${#remove_domains[@]} 个): ${remove_domains[*]}"
-}
-
-block_add() {
-  need_state
-
-  local raw_input item domain domains_json
-  local -a new_domains=()
-
-  read_line "请输入要屏蔽的域名，多个用空格或逗号，0 返回: " raw_input
-  raw_input="$(split_input "$raw_input")"
-  local -a raw_items=()
-  if [ -z "$raw_input" ] || [ "$raw_input" = "0" ]; then return "$CANCEL_RC"; fi
-
-  read -r -a raw_items <<< "$raw_input"
-  for item in "${raw_items[@]}"; do
-    domain="$(normalize_domain "$item")"
-    if [ -z "$domain" ]; then continue; fi
-    if ! [[ "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]; then
-      warn "忽略无效域名格式：${item}（中文域名请填写 punycode 形式）"
-      continue
-    fi
-    if jq -e --arg d "$domain" '.blocked_domains | index($d)' "$STATE_FILE" >/dev/null 2>&1; then
-      info "域名已在屏蔽列表中，跳过：$domain"
-      continue
-    fi
-    if [[ " ${new_domains[*]:-} " == *" ${domain} "* ]]; then
-      continue
-    fi
-    new_domains+=("$domain")
-  done
-
-  if [ "${#new_domains[@]}" -eq 0 ]; then
-    warn "没有新增任何有效域名。"
-    return "$CANCEL_RC"
-  fi
-
-  domains_json="$(printf '%s\n' "${new_domains[@]}" | jq -R . | jq -s .)"
-  state_build --argjson ds "$domains_json" '.blocked_domains += $ds | .blocked_domains |= unique | .direct_domains = ((.direct_domains//[]) - $ds)'
-  apply_state
-  ok "已批量屏蔽 ${#new_domains[@]} 个域名: ${new_domains[*]}"
-}
-
-block_remove() {
-  need_state
-
-  local count raw_indices idx real_idx remove_json
-  local -a all_domains=()
-  local -a remove_domains=()
-  local -a seen=()
-
-  mapfile -t all_domains < <(jq -r '.blocked_domains[]?' "$STATE_FILE")
-  count="${#all_domains[@]}"
-  if [ "$count" -eq 0 ]; then
-    warn "屏蔽列表为空。"
-    return "$CANCEL_RC"
-  fi
-
-  read_line "请输入要解除屏蔽的序号，all 清空，0 取消: " raw_indices
-  raw_indices="$(split_input "$raw_indices")"
-  if [ -z "$raw_indices" ] || [ "$raw_indices" = "0" ]; then return "$CANCEL_RC"; fi
-
-  if [ "${raw_indices,,}" = "all" ]; then
-    confirm_or_cancel "确认清空全部 ${count} 个已屏蔽域名吗？输入 y 确认: " || return $?
-    state_build '.blocked_domains = []'
-    apply_state
-    ok "已清空全部屏蔽域名。"
-    return 0
-  fi
-
-  local -a idx_items=()
-  read -r -a idx_items <<< "$raw_indices"
-  for idx in "${idx_items[@]}"; do
-    if valid_index "$idx" "$count"; then
-      real_idx=$((10#$idx - 1))
-      if [[ " ${seen[*]:-} " == *" ${real_idx} "* ]]; then continue; fi
-      seen+=("$real_idx")
-      remove_domains+=("${all_domains[$real_idx]}")
-    else
-      warn "忽略无效序号: $idx"
-    fi
-  done
-
-  if [ "${#remove_domains[@]}" -eq 0 ]; then
-    warn "未选择有效序号。"
-    return 1
-  fi
-
-  remove_json="$(printf '%s\n' "${remove_domains[@]}" | jq -R . | jq -s .)"
-  state_build --argjson rm_list "$remove_json" \
-    '.blocked_domains |= map(select(. as $d | $rm_list | index($d) | not))'
-  apply_state
-  ok "已解除屏蔽 (${#remove_domains[@]} 个): ${remove_domains[*]}"
+  ok "已解除${label} (${#remove_domains[@]} 个): ${remove_domains[*]}"
 }
 
 # 直连指此 VPS 本机出口；未匹配的流量仍使用各节点原本的出口。
@@ -3863,10 +3740,10 @@ routing_menu() {
     info "优先级：屏蔽 > 直连 > 节点原出口；直连使用此 VPS 的公网出口。"
     read_line "请选择: " choice
     case "$choice" in
-      1) act block_add ;;
-      2) act block_remove ;;
-      3) act direct_add ;;
-      4) act direct_remove ;;
+      1) act domain_list_add blocked_domains 屏蔽 ;;
+      2) act domain_list_remove blocked_domains 屏蔽 ;;
+      3) act domain_list_add direct_domains 直连 ;;
+      4) act domain_list_remove direct_domains 直连 ;;
       5) act rule_set_add ;;
       6) act rule_set_remove ;;
       0) return 0 ;;
@@ -4575,10 +4452,10 @@ script_version_of() {
 }
 
 # 新版脚本执行：沿用状态文件，刷新服务单元 / 日志裁剪，重新渲染并重启
-# Stop the single writer for the snapshot. Preserve custom paths and old bindings.
 backup_upgrade() {
   [ -f "$STATE_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ] || return 0
-  local dir file path active=0 rc=0
+  local dir file active=0 rc=0
+  local -a old_backups=()
   mkdir -p "$CONFIG_DIR/backups" && chmod 700 "$CONFIG_DIR/backups" || return 1
   dir="$(mktemp -d "$CONFIG_DIR/backups/upgrade.XXXXXXXX")" || return 1
   if agent_service_is_active; then
@@ -4592,18 +4469,6 @@ backup_upgrade() {
       [ -f "$src" ] || return 0
       mkdir -p "$dir$(dirname "$src")" && cp -p "$src" "$dir$src"
     }
-    if [ -s "$AGENT_CONFIG_FILE" ]; then
-      jq -er '.db_path, .activity_db_path // empty, .previous_ledgers[]? | if type == "object" then (.db_path,.activity_db_path // empty) else . end | select(type == "string" and startswith("/"))' "$AGENT_CONFIG_FILE" > "$dir/paths" || exit 1
-      local db
-      db="$(jq -er .db_path "$AGENT_CONFIG_FILE")" || exit 1
-      exec 8>>"$db.run.lock" || exit 1
-      flock -n 8 || exit 1
-      while IFS= read -r path; do
-        for file in "$path" "$path".bolt "$path"-wal "$path"-shm "$path".activity-*.bolt "$path".bolt.activity-*.bolt; do
-          copy_backup "$file" || exit 1
-        done
-      done < "$dir/paths"
-    fi
     acquire_config_lock || exit 1
     for file in "$AGENT_CONFIG_FILE" "$CONFIG_FILE" "$STATE_FILE" "$CERT_DIR"/* "$INSTALLER_FILE" "$CORE_BIN_FILE" "$SINGBOX_PLUS_BIN" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE"; do
       copy_backup "$file" || exit 1
@@ -4611,6 +4476,10 @@ backup_upgrade() {
   ) || rc=1
   if [ "$active" = 1 ]; then agent_service_start || rc=1; fi
   [ "$rc" = 0 ] || { err "升级备份或恢复 Agent 失败，请检查 $dir"; return 1; }
+  mapfile -t old_backups < <(ls -1dt "$CONFIG_DIR/backups"/upgrade.* 2>/dev/null || true)
+  if [ "${#old_backups[@]}" -gt 3 ]; then
+    rm -rf -- "${old_backups[@]:3}"
+  fi
   info "升级备份保存在 $dir"
   UPGRADE_BACKUP="$dir"
 }
@@ -4621,6 +4490,7 @@ upgrade_action() {
   step "更新面板"
 
   install_deps
+  backup_upgrade || return 1
   prepare_releases upgrade || return 1
   state_write_guard || return 1
   install_singbox
@@ -4992,6 +4862,7 @@ install_wizard() {
   validate_cli_ports
 
   install_deps
+  backup_upgrade || return 1
   prepare_releases install || return 1
   state_write_guard || return 1
   install_singbox
@@ -5340,72 +5211,12 @@ EOF
   rm -rf "$wd"
 }
 
-LEGACY_AGENT_FLUSHED="${LEGACY_AGENT_FLUSHED:-0}"
-LEGACY_AGENT_SYNC_OK="${LEGACY_AGENT_SYNC_OK:-0}"
-
-config_lock_currently_held() {
-  [ -f "$CONFIG_LOCK_FILE" ] || return 1
-  command -v flock >/dev/null 2>&1 || return 1
-  if ( exec 8>>"$CONFIG_LOCK_FILE" && LC_ALL=C flock -n 8 ) 2>/dev/null; then
-    return 1
-  fi
-  return 0
-}
-
-flush_legacy_agent_if_needed() {
-  local legacy_agent="${TEST_ROOT}/usr/local/libexec/singbox-agent.py"
-  local sync_rc=0
-  [ "$LEGACY_AGENT_FLUSHED" != "1" ] || return 0
-  [ -f "$legacy_agent" ] && command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 \
-    && [ -s "$AGENT_CONFIG_FILE" ] && agent_binding_present || return 0
-  if [ "${CONFIG_LOCK_FD:-}" = "9" ] || config_lock_currently_held; then
-    warn "当前已有进程持有配置锁，已跳过旧版 Python Agent 切换前同步以避免死锁。"
-    warn "旧版脚本 ${legacy_agent} 与 SQLite 数据库（${AGENT_DATA_DIR}）已保留；升级结束后可执行以下命令补报并清理："
-    warn "  python3 ${legacy_agent} --config ${AGENT_CONFIG_FILE} sync-once && rm -f ${legacy_agent}"
-    return 0
-  fi
-  info "检测到旧版 Python Agent，正在执行切换前最后一次流量同步..."
-  agent_service_stop
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 15 python3 "$legacy_agent" --config "$AGENT_CONFIG_FILE" sync-once 9>&- >/dev/null 2>&1 || sync_rc=$?
-  else
-    python3 "$legacy_agent" --config "$AGENT_CONFIG_FILE" sync-once 9>&- >/dev/null 2>&1 || sync_rc=$?
-  fi
-  LEGACY_AGENT_FLUSHED=1
-  export LEGACY_AGENT_FLUSHED
-  if [ "$sync_rc" -eq 0 ]; then
-    LEGACY_AGENT_SYNC_OK=1
-    export LEGACY_AGENT_SYNC_OK
-    ok "旧版 Python Agent 切换前流量同步完成。"
-  else
-    LEGACY_AGENT_SYNC_OK=0
-    export LEGACY_AGENT_SYNC_OK
-    warn "旧版 Python Agent 切换前流量同步失败（退出码 ${sync_rc}）；已保留 ${legacy_agent} 与 ${AGENT_DATA_DIR} 中的旧版 SQLite 数据库。"
-    warn "待中控恢复连通后，可手动执行以下命令补报并清理："
-    warn "  python3 ${legacy_agent} --config ${AGENT_CONFIG_FILE} sync-once && rm -f ${legacy_agent}"
-  fi
-  return 0
-}
-
 install_agent_bundle() {
   local legacy_agent="${TEST_ROOT}/usr/local/libexec/singbox-agent.py"
-  local had_bound_legacy=0
   ensure_singbox_plus || return 1
   mkdir -p "$(dirname "$AGENT_CONFIG_FILE")" "$AGENT_DATA_DIR"
   chmod 700 "$(dirname "$AGENT_CONFIG_FILE")" "$AGENT_DATA_DIR"
-  if [ -f "$legacy_agent" ] && [ -s "$AGENT_CONFIG_FILE" ] && agent_binding_present; then
-    had_bound_legacy=1
-  fi
-  if [ "$had_bound_legacy" -eq 1 ]; then
-    flush_legacy_agent_if_needed
-    if [ "$LEGACY_AGENT_SYNC_OK" = "1" ]; then
-      rm -f "$legacy_agent"
-    else
-      warn "由于旧版 Python Agent 最后一次流量同步未确认成功，已保留 ${legacy_agent} 以便后续补报。"
-    fi
-  else
-    rm -f "$legacy_agent"
-  fi
+  rm -f "$legacy_agent"
   install_agent_service || return 1
 }
 
@@ -5467,51 +5278,29 @@ valid_agent_join_code() {
 
 agent_join_wizard() {
   need_state
-  local action="$1" line url code res key chosen name center choices='{}' was=0
+  local line url code import_ans res imported skipped
   local -a flags=()
-  if [ "$action" = "rebind" ]; then action=join; flags+=(--rebind); fi
-  if [ "$action" = "change-url" ]; then
-    info "请在原中控的此服务器卡片生成改址接入码。验证失败将保留旧地址。"
-  fi
   read_line "粘贴 HTTPS地址|一次性接入码，回车取消: " line
   [ -n "$line" ] || return "$CANCEL_RC"
   [[ "$line" == https://*'|'* ]] || { err "连接信息格式错误。"; return 1; }
   url="$(trim "${line%%|*}")"
   code="$(trim "${line#*|}")"
   valid_agent_join_code "$code" || { err "接入码格式不正确。"; return 1; }
-  if [ "$action" = join ]; then
-    install_agent_bundle || return 1
-    if agent_service_is_active; then was=1; agent_service_stop; fi
+  read_line "是否将本机现有用户导入中控？[y/N]: " import_ans
+  case "${import_ans,,}" in
+    y|yes) flags+=(--import-local) ;;
+  esac
+  install_agent_bundle || return 1
+  agent_service_stop
+  if ! res="$(printf '%s\n' "$code" | agent_cli join --url="$url" --code-stdin "${flags[@]}")"; then
+    warn "接入未完成，请核对地址与接入码。"
+    return 1
   fi
-  _restore_agent_if_stopped() {
-    if [ "$was" = 1 ]; then agent_service_start || true; fi
-  }
-  while true; do
-    if ! res="$(printf '%s\n' "$code" | agent_cli "$action" --url="$url" --code-stdin --choices="$choices" "${flags[@]}")"; then
-      _restore_agent_if_stopped
-      warn "操作未完成。请核对地址与接入码，已提交的接入将先查询原请求。"
-      return 1
-    fi
-    [ "$(jq -r .status <<<"$res")" = conflict ] || break
-    while IFS='|' read -r key center <&3; do
-      warn "用户 $key 与中控凭据冲突。"
-      [ -z "$center" ] || echo "1) 使用中控账户 $center 的凭据和配额，旧客户端可能需更新"
-      echo "2) 保留本机 UUID 和 TUIC 密码，改名新建独立用户，配额独立"
-      read_line "选择（0 取消）: " chosen
-      case "$chosen" in
-        1) [ -n "$center" ] || { _restore_agent_if_stopped; return "$CANCEL_RC"; }; chosen=center ;;
-        2) read_line "新用户名: " name; valid_user_name "$name" || { _restore_agent_if_stopped; return 1; }; chosen="rename:$name" ;;
-        *) _restore_agent_if_stopped; return "$CANCEL_RC" ;;
-      esac
-      choices="$(jq -c --arg k "$key" --arg v "$chosen" '.[$k]=$v' <<<"$choices")"
-    done 3< <(jq -r '.conflicts[] | [.name,.center] | join("|")' <<<"$res")
-  done
-  if [ "$action" = join ]; then
-    agent_service_start || { err "已注册，请启动 Agent 完成首次同步。"; return 1; }
-    ok "已注册。核心确认生效后，中控将发布订阅。"
-  else
-    ok "原绑定已通过验证，新地址已保存。"
-  fi
+  imported="$(jq -r '.imported_count // 0' <<<"$res")"
+  skipped="$(jq -r '(.skipped // []) | join("；")' <<<"$res")"
+  ok "已接入中控（导入 ${imported} 位用户）。"
+  [ -z "$skipped" ] || warn "以下用户已跳过：${skipped}"
+  agent_service_start || { err "已注册，请启动 Agent 完成同步。"; return 1; }
 }
 
 agent_status_wizard() {
@@ -5520,24 +5309,21 @@ agent_status_wizard() {
   echo "Agent $running"
   jq -r '
     (if .stale and .configured then "状态已过期，请检查 Agent 和本机接口" else empty end),
-    "管理模式 " + ({"standalone":"单机管理","registering":"接入未完成","managed":"中控托管"}[.management] // "未知"),
+    "管理模式 " + ({"standalone":"单机管理","managed":"中控托管"}[.management] // "未知"),
     "代理核心 " + (if .service_running then "运行中" else "未运行或无法验证" end),
-    (if .management!="standalone" then
-      "中控 \(.center_url)  " + ({"online":"在线","offline":"离线","unknown":"等待探测","auth_error":"认证异常"}[.health // "unknown"] // "等待探测"),
-      "配置 " + ({"pending":"待同步","failed":"未生效","conflict":"冲突，请在中控核对备份","synced":"已同步"}[.sync // "pending"] // "等待确认"),
-      "已应用 / 目标 \(.applied_revision // 0) / \(.target_revision // 0)  待传 \(.pending_batches // 0) 批 \(.pending_bytes // 0) 字节",
-      "上次成功 " + (if .last_sync_at then (.last_sync_at|todate) else "尚未同步" end),
+    (if .management == "managed" then
+      "中控 \(.center_url // "-")",
+      "已应用 / 目标 \(.applied_revision // 0) / \(.target_revision // 0)",
+      "上次成功 " + (if (.last_sync_at // 0) > 0 then (.last_sync_at|todate) else "尚未同步" end),
       "本机用户 " + (if .editable then "可编辑" else "由中控管理，入口、路由和落地仍可本机编辑" end),
-      (.operation // empty), (.stage // empty),
-      (.conflict,.sync_error,.apply_error,.collector_error,.batch_error,.activity.error | select(.!=null and .!=""))
-    else (if .history then "可重绑原服务器 \(.node_id) · \(.center_url)" else empty end) end)' <<<"$snapshot"
+      (.last_error | select(.!=null and .!=""))
+    else empty end)' <<<"$snapshot"
 }
 
 agent_detach_wizard() {
-  warn "将先采样并补传，确认远端解绑后保留当前启用用户和历史账本。"
-  confirm_or_cancel "确认正常解绑？输入 y: " n "" || return $?
+  confirm_or_cancel "确认解绑并恢复单机管理？输入 y: " n "" || return $?
   if ! agent_cli detach; then
-    warn "未确认解绑。仅本机解绑会保留未传账本，中控可能仍有授权，请另行在网页核对。"
+    warn "常规解绑未完成，可能无法联系中控。"
     confirm_or_cancel "强制仅本机解绑？输入 y: " n "" || return $?
     agent_cli detach --force || return 1
   fi
@@ -5545,15 +5331,6 @@ agent_detach_wizard() {
   ok "已恢复单机管理。"
 }
 
-agent_retry() {
-  if ! agent_service_is_active; then agent_service_start || return 1; fi
-  agent_cli reconnect
-}
-agent_cancel() {
-  confirm_or_cancel "取消接入？若中控已经接收，将正常解绑并保留历史。输入 y: " n "" || return $?
-  agent_cli cancel || return 1
-  agent_service_disable
-}
 central_management_menu() {
   local snapshot mode choice
   while true; do
@@ -5562,29 +5339,25 @@ central_management_menu() {
     agent_status_wizard "$snapshot"
     case "$mode" in
       standalone)
-        echo "1) HTTPS 连接中控"
-        if jq -e .history <<<"$snapshot" >/dev/null; then echo "2) 重绑原服务器"; fi ;;
-      registering)
-        echo "1) 修正接入信息 / 处理冲突   2) 重试接入   3) 取消接入   4) 诊断" ;;
+        echo "1) HTTPS 连接中控" ;;
       managed)
-        if ! agent_service_is_active; then echo "1) 启动 Agent 并重连"
-        elif jq -e '.sync=="conflict"' <<<"$snapshot" >/dev/null; then echo "1) 立即重连（冲突需先在网页核实）"
-        elif jq -e '.health=="online"' <<<"$snapshot" >/dev/null; then echo "1) 立即同步"
-        else echo "1) 立即重连"; fi
-        echo "2) 详细状态   3) 重启 Agent   4) 修改地址   5) 只读诊断   6) 解绑" ;;
+        if ! agent_service_is_active; then
+          echo "1) 启动 Agent 并同步"
+        else
+          echo "1) 立即同步"
+        fi
+        echo "2) 详细状态   3) 重启 Agent   4) 解绑" ;;
     esac
     read_line "选择（0 返回）: " choice
     case "$mode-$choice" in
       *-0|*-) return 0 ;;
-      standalone-1|registering-1) act agent_join_wizard join ;;
-      standalone-2) if jq -e .history <<<"$snapshot" >/dev/null; then act agent_join_wizard rebind; fi ;;
-      registering-2|managed-1) act agent_retry ;;
-      registering-3) act agent_cancel ;;
+      standalone-1) act agent_join_wizard ;;
+      managed-1)
+        if ! agent_service_is_active; then act agent_service_start; fi
+        act agent_cli sync-once ;;
       managed-2) act agent_cli status ;;
       managed-3) act agent_service_start ;;
-      managed-4) act agent_join_wizard change-url ;;
-      registering-4|managed-5) act agent_cli diagnose ;;
-      managed-6) act agent_detach_wizard ;;
+      managed-4) act agent_detach_wizard ;;
       *) warn "请选择菜单中列出的操作。" ;;
     esac
   done
@@ -5597,8 +5370,6 @@ main() {
     install)
       need_root
       validate_cli_ports
-      backup_upgrade || return 1
-      flush_legacy_agent_if_needed
       install_wizard
       ;;
     panel)
@@ -5606,8 +5377,6 @@ main() {
       ;;
     upgrade)
       need_root
-      backup_upgrade || return 1
-      flush_legacy_agent_if_needed
       upgrade_action
       ;;
     *)

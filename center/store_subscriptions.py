@@ -1,6 +1,7 @@
 from .constants import *
 from .validators import *
 
+
 class SubscriptionsMixin:
     @staticmethod
     def _subscription_nodes(db, user, template=None, node_map=None):
@@ -12,9 +13,15 @@ class SubscriptionsMixin:
         if node_map is not None:
             nodes = node_map.get(user["id"], [])
         else:
-            nodes = db.execute("SELECT n.id,n.name,n.inventory FROM nodes n JOIN assignments a ON a.node_id=n.id WHERE a.user_id=? AND a.active=1 AND n.status='active' ORDER BY n.name,n.id", (user["id"],))
+            nodes = db.execute(
+                """SELECT n.id,n.name,n.inbounds FROM nodes n
+                   JOIN assignments a ON a.node_id=n.id
+                   WHERE a.user_id=? AND n.status='active'
+                   ORDER BY n.name,n.id""",
+                (user["id"],),
+            )
         for node in nodes:
-            inbounds = [i for i in json.loads(node["inventory"]).get("inbounds", []) if i["type"].split("-", 1)[0] in ("vless", "tuic", "ss2022", "snell")]
+            inbounds = [i for i in json.loads(node["inbounds"] or "[]") if str(i.get("type", "")).split("-", 1)[0] in PROTOCOL_SPECS]
             if not inbounds:
                 missing.append(node["name"])
             for index, inbound in enumerate(inbounds):
@@ -83,63 +90,67 @@ class SubscriptionsMixin:
         user_id_valid(uid)
         if data is None and not reset:
             with self.read_transaction() as db:
-                user = db.execute("SELECT * FROM users WHERE id=? AND deleted=0", (uid,)).fetchone()
+                user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
                 if not user:
-                    raise APIError(404, "用户不存在或已删除")
-                policy = db.execute("SELECT * FROM user_policies WHERE user_id=?", (uid,)).fetchone()
-                if policy:
-                    quota = self._quota_values(db, uid=uid)[uid]
-                    return self._subscription_metadata(db, user, policy, quota)
-        with self.transaction(notify=False) as db:
-            user = db.execute("SELECT * FROM users WHERE id=? AND deleted=0", (uid,)).fetchone()
+                    raise APIError(404, "用户不存在")
+                quota = self._quota_values(db, uid=uid)[uid]
+                return self._subscription_metadata(db, user, quota)
+        with self.transaction() as db:
+            user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
             if not user:
-                raise APIError(404, "用户不存在或已删除")
-            policy = self._policy(db, uid)
+                raise APIError(404, "用户不存在")
             if data is not None:
                 if not isinstance(data, dict):
                     raise APIError(400, "订阅设置格式错误")
-                title = text_value(data.get("subscription_name", policy["subscription_name"]), "订阅名称", 1, 80)
-                enabled = boolean(data.get("subscription_enabled", bool(policy["subscription_enabled"])), "订阅启用状态")
-                expires = integer(data.get("subscription_expires_at", policy["subscription_expires_at"]), "订阅到期时间", 0, 253402300799)
-                db.execute("UPDATE user_policies SET subscription_name=?,subscription_enabled=?,subscription_expires_at=? WHERE user_id=?", (title, int(enabled), expires, uid))
+                title = text_value(data.get("subscription_name", user["subscription_name"]), "订阅名称", 1, 80)
+                enabled = boolean(data.get("subscription_enabled", bool(user["subscription_enabled"])), "订阅启用状态")
+                expires = integer(data.get("subscription_expires_at", user["subscription_expires_at"]), "订阅到期时间", 0, 253402300799)
+                db.execute("UPDATE users SET subscription_name=?,subscription_enabled=?,subscription_expires_at=? WHERE id=?", (title, int(enabled), expires, uid))
                 self.audit(db, actor, "user.subscription.update", user["name"] + "：更新订阅设置")
             if reset:
-                db.execute("UPDATE user_policies SET subscription_token=? WHERE user_id=?", (secrets.token_urlsafe(32), uid))
+                db.execute("UPDATE users SET subscription_token=? WHERE id=?", (secrets.token_urlsafe(32), uid))
                 self.audit(db, actor, "user.subscription.reset", user["name"])
-            policy = self._policy(db, uid)
+            user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
             quota = self._quota_values(db, uid=uid)[uid]
-            return self._subscription_metadata(db, user, policy, quota)
+            return self._subscription_metadata(db, user, quota)
 
-    def _subscription_metadata(self, db, user, policy, quota, template=None, node_map=None):
-        proxies, links, missing = self._subscription_nodes(db, user, template=template, node_map=node_map)
-        path = "/sub/" + policy["subscription_token"]
-        return {"id": user["id"], "name": user["name"], "enabled": bool(user["enabled"]), **quota,
-                "subscription_name": policy["subscription_name"], "subscription_enabled": bool(policy["subscription_enabled"]),
-                "subscription_expires_at": policy["subscription_expires_at"],
-                "subscription_expired": bool(policy["subscription_expires_at"] and policy["subscription_expires_at"] <= now()),
-                "url": path, "clash": path + "/clash", "v2ray": path + "/v2ray", "nodes_count": len(proxies), "missing": missing}
+    def _subscription_metadata(self, db, user, quota, template=None, node_map=None):
+        proxies, _, missing = self._subscription_nodes(db, user, template=template, node_map=node_map)
+        path = "/sub/" + user["subscription_token"]
+        return {
+            "id": user["id"],
+            "name": user["name"],
+            "enabled": bool(user["enabled"]),
+            **quota,
+            "subscription_name": user["subscription_name"],
+            "subscription_enabled": bool(user["subscription_enabled"]),
+            "subscription_expires_at": user["subscription_expires_at"],
+            "subscription_expired": bool(user["subscription_expires_at"] and user["subscription_expires_at"] <= now()),
+            "url": path,
+            "clash": path + "/clash",
+            "v2ray": path + "/v2ray",
+            "nodes_count": len(proxies),
+            "missing": missing,
+        }
 
     def list_subscriptions(self):
         with self.read_transaction() as db:
-            missing = db.execute("SELECT u.id FROM users u LEFT JOIN user_policies p ON p.user_id=u.id WHERE u.deleted=0 AND p.user_id IS NULL").fetchall()
-            if not missing:
-                return {"subscriptions": self._build_subscriptions(db)}
-        with self.transaction(notify=False) as db:
-            for row in db.execute("SELECT u.id FROM users u LEFT JOIN user_policies p ON p.user_id=u.id WHERE u.deleted=0 AND p.user_id IS NULL").fetchall():
-                self._policy(db, row["id"])
-        with self.read_transaction() as db:
-            return {"subscriptions": self._build_subscriptions(db)}
-
-    def _build_subscriptions(self, db):
-        users = db.execute("SELECT * FROM users WHERE deleted=0 ORDER BY name COLLATE NOCASE").fetchall()
-        policies = {r["user_id"]: r for r in db.execute("SELECT p.* FROM user_policies p JOIN users u ON u.id=p.user_id WHERE u.deleted=0")}
-        quotas = self._quota_values(db)
-        stored = db.execute("SELECT value FROM settings WHERE key='node_name_template'").fetchone()
-        template = stored[0] if stored else DEFAULT_NODE_NAME_TEMPLATE
-        node_map = {}
-        for row in db.execute("SELECT a.user_id,n.id,n.name,n.inventory FROM assignments a JOIN nodes n ON n.id=a.node_id WHERE a.active=1 AND n.status='active' ORDER BY n.name,n.id"):
-            node_map.setdefault(row["user_id"], []).append(row)
-        return [self._subscription_metadata(db, user, policies[user["id"]], quotas[user["id"]], template=template, node_map=node_map) for user in users if user["id"] in policies]
+            users = db.execute("SELECT * FROM users ORDER BY name COLLATE NOCASE").fetchall()
+            quotas = self._quota_values(db)
+            stored = db.execute("SELECT value FROM settings WHERE key='node_name_template'").fetchone()
+            template = stored[0] if stored else DEFAULT_NODE_NAME_TEMPLATE
+            node_map = {}
+            for row in db.execute(
+                """SELECT a.user_id,n.id,n.name,n.inbounds FROM assignments a
+                   JOIN nodes n ON n.id=a.node_id WHERE n.status='active' ORDER BY n.name,n.id"""
+            ):
+                node_map.setdefault(row["user_id"], []).append(row)
+            return {
+                "subscriptions": [
+                    self._subscription_metadata(db, user, quotas[user["id"]], template=template, node_map=node_map)
+                    for user in users
+                ]
+            }
 
     @staticmethod
     def subscription_format(kind=None, user_agent="", accept=""):
@@ -166,34 +177,34 @@ class SubscriptionsMixin:
     def subscription(self, token, kind=None, user_agent="", accept=""):
         kind = self.subscription_format(kind, user_agent, accept)
         with self.read_transaction() as db:
-            user = db.execute("SELECT u.* FROM users u JOIN user_policies p ON p.user_id=u.id WHERE p.subscription_token=? AND u.deleted=0", (token,)).fetchone()
+            user = db.execute("SELECT * FROM users WHERE subscription_token=?", (token,)).fetchone()
             if not user:
                 raise APIError(404, "订阅不存在")
-            policy = self._policy_readonly(db, user["id"])
-            if not policy["subscription_enabled"]:
+            if not user["subscription_enabled"]:
                 raise APIError(403, "订阅已停用")
-            if policy["subscription_expires_at"] and policy["subscription_expires_at"] <= now():
+            if user["subscription_expires_at"] and user["subscription_expires_at"] <= now():
                 raise APIError(403, "订阅已过期")
             quota = self._quota_values(db, uid=user["id"])[user["id"]]
             if not user["enabled"] or quota["quota_blocked"]:
                 raise APIError(403, "用户已停用" if not user["enabled"] else "流量额度已用尽")
-            proxies, links, missing = self._subscription_nodes(db, user)
+            proxies, links, _ = self._subscription_nodes(db, user)
             if not proxies:
                 raise APIError(409, "没有可导出的节点，请授权服务器，并更新节点端脚本后同步订阅信息")
             if kind == "clash":
-                # JSON flow mappings are valid YAML 1.2; quote names and secrets exactly.
                 group_name, number = "PROXY", 2
                 proxy_names = {p["name"] for p in proxies}
                 while group_name in proxy_names:
                     group_name = "PROXY" + str(number)
                     number += 1
                 group = {"name": group_name, "type": "select", "proxies": [p["name"] for p in proxies]}
-                replacements = {"proxies": "\n".join("  - " + json.dumps(p, ensure_ascii=False) for p in proxies),
-                                "proxy_names": json.dumps(group["proxies"], ensure_ascii=False),
-                                "subscription_name": json.dumps(policy["subscription_name"], ensure_ascii=False),
-                                "group_name": json.dumps(group_name),
-                                "proxy_groups": "  - " + json.dumps(group, ensure_ascii=False),
-                                "rules": "  - " + json.dumps("MATCH," + group_name)}
+                replacements = {
+                    "proxies": "\n".join("  - " + json.dumps(p, ensure_ascii=False) for p in proxies),
+                    "proxy_names": json.dumps(group["proxies"], ensure_ascii=False),
+                    "subscription_name": json.dumps(user["subscription_name"], ensure_ascii=False),
+                    "group_name": json.dumps(group_name),
+                    "proxy_groups": "  - " + json.dumps(group, ensure_ascii=False),
+                    "rules": "  - " + json.dumps("MATCH," + group_name),
+                }
                 template = db.execute("SELECT value FROM settings WHERE key='clash_template'").fetchone()[0]
                 body = re.sub(r"\{\{(proxies|proxy_names|subscription_name|group_name|proxy_groups|rules)\}\}", lambda match: replacements[match[1]], template).rstrip() + "\n"
                 content_type, suffix = "text/yaml; charset=utf-8", "yaml"
@@ -203,10 +214,13 @@ class SubscriptionsMixin:
             userinfo = f"upload={quota['quota_up']}; download={quota['quota_down']}"
             if quota["quota_bytes"]:
                 userinfo += f"; total={quota['quota_bytes']}"
-            if policy["subscription_expires_at"]:
-                userinfo += f"; expire={policy['subscription_expires_at']}"
-            headers = {"Subscription-Userinfo": userinfo,
-                       "Profile-Title": "base64:" + base64.b64encode(policy["subscription_name"].encode("utf-8")).decode("ascii"),
-                       "Vary": "User-Agent, Accept",
-                       "profile-update-interval": "6", "Content-Disposition": "attachment; filename=\"subscription." + suffix + "\"; filename*=UTF-8''" + urllib.parse.quote(policy["subscription_name"] + "." + suffix, safe="")}
+            if user["subscription_expires_at"]:
+                userinfo += f"; expire={user['subscription_expires_at']}"
+            headers = {
+                "Subscription-Userinfo": userinfo,
+                "Profile-Title": "base64:" + base64.b64encode(user["subscription_name"].encode("utf-8")).decode("ascii"),
+                "Vary": "User-Agent, Accept",
+                "profile-update-interval": "6",
+                "Content-Disposition": 'attachment; filename="subscription.' + suffix + "\"; filename*=UTF-8''" + urllib.parse.quote(user["subscription_name"] + "." + suffix, safe=""),
+            }
             return body.encode("utf-8"), content_type, headers
