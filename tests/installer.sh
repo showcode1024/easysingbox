@@ -34,16 +34,15 @@ FAKE
   printf '%s\n' state domain-add --state "$STATE_FILE" --list block -- example.org '*.example.net' | cmp - "$root/args"
 
   touch "$STATE_FILE"
-  get_latest_singbox_plus_version(){ echo 0.2.1; }
   unset SCRIPT_URL SINGBOX_PLUS_VERSION
   curl(){
     local output
     while [ "$1" != -o ]; do shift; done
     output="$2"
     case "$3" in
-      */singbox-plus-v0.2.1/install-singbox.sh)
-        printf '#!/bin/bash\n[[ "$1" == upgrade && "$SINGBOX_PLUS_VERSION" == 0.2.1 ]] || exit 1\ntouch "$TEST_ROOT/upgraded"\n' > "$output" ;;
-      */singbox-plus-v0.2.1/SHA256SUMS)
+      */installer-latest/install-singbox.sh)
+        printf '#!/bin/bash\n[[ "$1" == upgrade && -z "${SINGBOX_PLUS_VERSION:-}" ]] || exit 1\ntouch "$TEST_ROOT/upgraded"\n' > "$output" ;;
+      */installer-latest/install-singbox.sh.sha256)
         (cd "$(dirname "$output")" && sha256sum install-singbox.sh) > "$output"
         if [ "${bad:-0}" = 1 ]; then echo '# changed' >> "$(dirname "$output")/install-singbox.sh"; fi ;;
       *) return 1 ;;

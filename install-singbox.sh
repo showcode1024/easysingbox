@@ -5,7 +5,7 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.2"
+VERSION="2026.12.29.3"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
@@ -1274,22 +1274,14 @@ update_core_wizard() {
 update_panel_wizard() {
   need_state
   step "更新面板"
-  local url="${SCRIPT_URL:-}" sums_url wd tmp sums expect actual ver="${SINGBOX_PLUS_VERSION:-}"
-  if [ -n "$url" ]; then
-    sums_url="${url}.sha256"
-  else
-    ver="${ver:-$(get_latest_singbox_plus_version)}"
-    valid_version "$ver" || die "无法获取面板发布版本。"
-    local base="https://github.com/${SINGBOX_PLUS_REPO}/releases/download/singbox-plus-v${ver}"
-    url="$base/$INSTALLER_NAME"
-    sums_url="$base/SHA256SUMS"
-  fi
+  local url="${SCRIPT_URL:-https://github.com/${SINGBOX_PLUS_REPO}/releases/download/installer-latest/${INSTALLER_NAME}}"
+  local sums_url="${url}.sha256" wd tmp sums expect actual
   wd="$(new_work_dir)" || return 1
   TEMP_DIRS+=("$wd")
   tmp="${wd}/${INSTALLER_NAME}"
-  sums="$wd/SHA256SUMS"
+  sums="${wd}/${INSTALLER_NAME}.sha256"
   curl --proto '=https' --tlsv1.2 -fsSL --max-time 30 -o "$tmp" "$url" || die "下载失败。"
-  curl --proto '=https' --tlsv1.2 -fsSL --max-time 15 -o "$sums" "$sums_url" || die "无法下载校验清单，已拒绝覆盖。"
+  curl --proto '=https' --tlsv1.2 -fsSL --max-time 15 -o "$sums" "$sums_url" || die "无法下载校验文件，已拒绝覆盖。"
   if [ -n "${SCRIPT_URL:-}" ]; then
     expect="$(awk 'NR==1{print $1}' "$sums")"
   else
@@ -1303,7 +1295,7 @@ update_panel_wizard() {
   bash -n "$tmp" || die "候选脚本语法错误。"
   ok "install-singbox.sh SHA256 校验通过。"
   confirm_or_cancel "确认执行候选脚本升级？输入 y: " y || return $?
-  SINGBOX_PLUS_VERSION="$ver" bash "$tmp" upgrade || return 1
+  bash "$tmp" upgrade || return 1
   ok "面板已更新。"
   return "$RESTART_PANEL_RC"
 }
