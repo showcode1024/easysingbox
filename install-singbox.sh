@@ -1622,7 +1622,7 @@ singbox_management_menu() {
     echo "4) 刷新配置 IP"
     echo "5) 更新 sing-box 内核"
     echo "6) 更新面板"
-    echo "7) 开机自启（含崩溃拉起）"
+    echo "7) 开机自启"
     echo "8) 卸载 sing-box"
     echo "0) 返回"
     read_line "请输入选项: " choice || return 0
