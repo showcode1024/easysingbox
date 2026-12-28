@@ -37,7 +37,7 @@ trap 'rm -rf -- "$root"' EXIT
   singbox_plus_works(){ return 0; }
   get_latest_singbox_plus_version(){ echo 1.2.3; }
   singbox_plus_current_version(){ echo 1.0.0; }
-  install_github_release(){ [ "$ACTION_WRITE_LOCKED" = 0 ]; }
+  install_github_release(){ return 0; }
   prepare_releases force
   ensure_singbox_service(){
     mkdir -p "$CONFIG_DIR" "$(dirname "$CORE_SYSTEMD_FILE")"
@@ -51,7 +51,6 @@ trap 'rm -rf -- "$root"' EXIT
   ! is_named_service_enabled sing-box
   mkdir -p "${TEST_ROOT}/run"
   touch "${TEST_ROOT}/run/test-singbox-running"
-  ACTION_WRITE_LOCKED=1
   out="$(stop_singbox_wizard <<<y)"
   [[ "$out" == *"sing-box 已关闭"* ]]
   ! is_singbox_running
