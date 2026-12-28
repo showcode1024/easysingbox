@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/subscription"
 )
 
 var (
@@ -59,6 +59,7 @@ func (s *Store) subscriptionNodes(q querier, u *subUser) (proxies []map[string]a
 		return
 	}
 	defer rows.Close()
+	credentials := model.InventoryUser{UUID: u.uuid, TUICPass: u.tuic, SS2022Pass: u.ss, SnellUserKey: u.snell}
 	labels := map[string]bool{}
 	for rows.Next() {
 		var nid, nname, ibRaw string
@@ -101,35 +102,9 @@ func (s *Store) subscriptionNodes(q querier, u *subUser) (proxies []map[string]a
 				label = fmt.Sprintf("%s · %s-%d", label, suffix, idx+1)
 			}
 			labels[label] = true
-			cleanSrv := strings.Trim(ib.Server, "[]")
-			host := cleanSrv
-			if strings.Contains(host, ":") {
-				host = "[" + host + "]"
-			}
-			escLabel := url.PathEscape(label)
-			switch kind {
-			case "ss2022":
-				method := ib.Method
-				if method == "" {
-					method = paths.SS2022Method
-				}
-				combined := ib.ServerKey + ":" + u.ss
-				proxies = append(proxies, map[string]any{"name": label, "type": "ss", "server": cleanSrv, "port": ib.Port, "cipher": method, "password": combined, "udp": true})
-				links = append(links, fmt.Sprintf("ss://%s:%s@%s:%d#%s", method, url.QueryEscape(combined), host, ib.Port, escLabel))
-			case "snell":
-				proxies = append(proxies, map[string]any{"name": label, "type": "snell", "server": cleanSrv, "port": ib.Port, "psk": ib.PSK, "userkey": u.snell, "version": paths.SnellVersion, "mode": paths.SnellMode, "udp": true, "reuse": true})
-				links = append(links, fmt.Sprintf("snell://%s@%s:%d?version=%d&reuse=true&mode=%s&userkey=%s#%s", url.QueryEscape(ib.PSK), host, ib.Port, paths.SnellVersion, paths.SnellMode, url.QueryEscape(u.snell), escLabel))
-			case "vless":
-				proxies = append(proxies, map[string]any{"name": label, "type": "vless", "server": cleanSrv, "port": ib.Port, "uuid": u.uuid, "network": "tcp", "udp": true, "tls": true, "flow": "xtls-rprx-vision", "servername": ib.SNI, "client-fingerprint": "chrome", "reality-opts": map[string]string{"public-key": ib.PublicKey, "short-id": ib.ShortID}})
-				links = append(links, fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp&headerType=none#%s", u.uuid, host, ib.Port, url.QueryEscape(ib.SNI), url.QueryEscape(ib.PublicKey), url.QueryEscape(ib.ShortID), escLabel))
-			case "tuic":
-				insecure := "0"
-				if ib.SkipCertVerify {
-					insecure = "1"
-				}
-				proxies = append(proxies, map[string]any{"name": label, "type": "tuic", "server": cleanSrv, "port": ib.Port, "uuid": u.uuid, "password": u.tuic, "sni": ib.SNI, "alpn": []string{"h3"}, "skip-cert-verify": ib.SkipCertVerify, "congestion-controller": "bbr", "udp-relay-mode": "native"})
-				links = append(links, fmt.Sprintf("tuic://%s:%s@%s:%d?congestion_control=bbr&alpn=h3&sni=%s&allow_insecure=%s#%s", u.uuid, url.QueryEscape(u.tuic), host, ib.Port, url.QueryEscape(ib.SNI), insecure, escLabel))
-			}
+			proxy, uri := subscription.Build(ib, credentials, label, label)
+			proxies = append(proxies, proxy)
+			links = append(links, uri)
 		}
 	}
 	return

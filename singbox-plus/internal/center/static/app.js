@@ -450,17 +450,25 @@ function renderActivity(bodyOnly = false) {
   const filter = state.activityFilter;
   const options = (rows, selected) => rows.map(row => `<option value="${esc(row.id)}" ${row.id === selected ? 'selected' : ''}>${esc(row.name)}</option>`).join('');
   if (!bodyOnly) {
-    const dayOpts = [[1, '近 1 天'], [7, '近 7 天'], [30, '近 30 天']]
-      .map(([value, label]) => `<option value="${value}" ${Number(filter.days) === value ? 'selected' : ''}>${label}</option>`).join('');
     $('content').innerHTML = `
       <form id="activity-filter-form" class="activity-filters">
         <label>用户<select name="user_id"><option value="">全部用户</option>${options(data?.users || state.users, filter.user_id)}</select></label>
         <label>服务器<select name="node_id"><option value="">全部服务器</option>${options(data?.nodes || state.nodes, filter.node_id)}</select></label>
-        <label>时间<select name="days">${dayOpts}</select></label>
+        <label>时间<select name="days"></select></label>
         <label class="activity-search">域名<input name="q" value="${esc(filter.q)}" maxlength="100" placeholder="按域名子串过滤"></label>
         <button type="submit" class="primary">查询</button>
       </form>
       <div id="activity-body"></div>`;
+  }
+  const days = $('activity-filter-form')?.elements.namedItem('days');
+  const retention = Number(data?.retention_days ?? state.settings.activity_retention_days);
+  if (days && days.dataset.retention !== String(retention)) {
+    const selected = Math.min(Number(days.value || filter.days), retention);
+    const ranges = [1, 7, 30, 60, 90].filter(n => n < retention);
+    ranges.push(retention);
+    if (!ranges.includes(selected)) ranges.push(selected);
+    days.replaceChildren(...ranges.sort((a, b) => a - b).map(n => new Option(`近 ${n} 天`, n, false, n === selected)));
+    days.dataset.retention = String(retention);
   }
   if (!data) {
     $('activity-body').innerHTML = empty('正在读取行为记录…');
@@ -621,8 +629,10 @@ async function refresh(force = false) {
         state.userPeriod = data.period || null;
       } else if (path === 'nodes') state.nodes = data.nodes;
       else if (path === 'subscriptions') state.subscriptions = data.subscriptions;
-      else if (base === 'activity') state.activity = data;
-      else if (path === 'logs') state.logs = data.logs;
+      else if (base === 'activity') {
+        state.activity = data;
+        state.activityFilter.days = data.days;
+      } else if (path === 'logs') state.logs = data.logs;
       else if (path === 'settings') {
         state.settings = data;
         state.settingsLoaded = true;
@@ -1067,6 +1077,7 @@ async function submitSettingsForm(form, data) {
     const body = { activity_retention_days: Number(data.get('activity_retention_days')) };
     await api('/api/admin/settings', 'POST', body);
     state.settings = { ...state.settings, ...body };
+    state.activity = null;
     state.activityRetentionDirty = Number(form.elements.namedItem('activity_retention_days').value) !== body.activity_retention_days;
     toast('行为保留期限已保存');
   } else if (form.id === 'subscription-template-form') {

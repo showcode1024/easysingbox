@@ -44,6 +44,27 @@ func Network(kind string) string {
 	return ""
 }
 
+// NodeSNI and NodeServerKey keep legacy nodes on the installation defaults.
+func NodeSNI(state, node map[string]any) string {
+	if sni, _ := node["sni"].(string); sni != "" {
+		return sni
+	}
+	key := "reality_sni"
+	if kind, _ := node["type"].(string); Protocol(kind) == "tuic" {
+		key = "tuic_sni"
+	}
+	sni, _ := state[key].(string)
+	return sni
+}
+
+func NodeServerKey(state, node map[string]any) string {
+	if key, _ := node["ss2022_pass"].(string); key != "" {
+		return key
+	}
+	key, _ := state["ss2022_pass"].(string)
+	return key
+}
+
 // ValidateUserCred validates a user credential value for the given protocol name.
 func ValidateUserCred(proto, val string) bool {
 	switch proto {

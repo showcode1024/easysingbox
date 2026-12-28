@@ -14,11 +14,13 @@ import (
 	"net"
 	"os"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
 )
 
 func groupID(p Paths) (int, error) {
@@ -42,8 +44,8 @@ func Atomic(path string, data []byte, mode os.FileMode, gid int) error {
 	return fsutil.AtomicWrite(path, data, mode, gid)
 }
 
-func certificate(host string) ([]byte, []byte, error) {
-	if host == "" {
+func certificate(hosts ...string) ([]byte, []byte, error) {
+	if len(hosts) == 0 || hosts[0] == "" {
 		return nil, nil, fmt.Errorf("TUIC SNI 为空")
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -55,12 +57,14 @@ func certificate(host string) ([]byte, []byte, error) {
 		return nil, nil, err
 	}
 	now := time.Now()
-	cert := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: host}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(3650 * 24 * time.Hour),
+	cert := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: hosts[0]}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(3650 * 24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	if ip := net.ParseIP(host); ip != nil {
-		cert.IPAddresses = []net.IP{ip}
-	} else {
-		cert.DNSNames = []string{host}
+	for _, host := range hosts {
+		if ip := net.ParseIP(host); ip != nil {
+			cert.IPAddresses = append(cert.IPAddresses, ip)
+		} else {
+			cert.DNSNames = append(cert.DNSNames, host)
+		}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	if err != nil {
@@ -83,11 +87,17 @@ func optional(path string) ([]byte, error) {
 
 func credentials(s object, p Paths) (map[string][]byte, error) {
 	files := map[string][]byte{}
+	var hosts []string
 	for _, n := range records(s, "nodes") {
-		if protocol(n) != "tuic" {
-			continue
+		if protocol(n) == "tuic" {
+			hosts = append(hosts, schema.NodeSNI(s, n))
 		}
-		host := str(s, "tuic_sni")
+	}
+	if len(hosts) > 0 {
+		// All TUIC listeners share one certificate. Keep its identity stable across reordering.
+		slices.Sort(hosts)
+		hosts = slices.Compact(hosts)
+		names := strings.Join(hosts, "\n")
 		for _, path := range []string{p.Cert, p.Key, p.SNI} {
 			data, err := optional(path)
 			if err != nil {
@@ -96,8 +106,8 @@ func credentials(s object, p Paths) (map[string][]byte, error) {
 			files[path] = data
 		}
 		old := strings.TrimSpace(string(files[p.SNI]))
-		if files[p.Cert] == nil || files[p.Key] == nil || old != host {
-			cert, key, err := certificate(host)
+		if files[p.Cert] == nil || files[p.Key] == nil || old != names {
+			cert, key, err := certificate(hosts...)
 			if err != nil {
 				return nil, err
 			}
@@ -107,8 +117,7 @@ func credentials(s object, p Paths) (map[string][]byte, error) {
 		if _, err := tls.X509KeyPair(files[p.Cert], files[p.Key]); err != nil {
 			return nil, fmt.Errorf("证书和私钥验证失败: %w", err)
 		}
-		files[p.SNI] = []byte(host)
-		break
+		files[p.SNI] = []byte(names)
 	}
 	return files, nil
 }

@@ -113,7 +113,7 @@ func Inbounds(state map[string]any) ([]model.InboundInfo, error) {
 		}
 		switch proto {
 		case "ss2022":
-			serverKey := field(state["ss2022_pass"], 64)
+			serverKey := schema.NodeServerKey(state, n)
 			if serverKey == "" || !schema.IsValidSS2022Pass(serverKey) {
 				return nil, fmt.Errorf("SS-2022 服务端密钥无效")
 			}
@@ -132,9 +132,10 @@ func Inbounds(state map[string]any) ([]model.InboundInfo, error) {
 			info.Mode = paths.SnellMode
 		default:
 			tuic := proto == "tuic"
-			sni, key, sid := field(state["reality_sni"], 253), field(state["public_key"], 253), field(state["short_id"], 253)
+			sni := field(schema.NodeSNI(state, n), 253)
+			key, sid := field(state["public_key"], 253), field(state["short_id"], 253)
 			if tuic {
-				sni, key, sid = field(state["tuic_sni"], 253), "", ""
+				key, sid = "", ""
 			}
 			if strings.ContainsAny(sni, " \t\r\n/?#@\\") {
 				return nil, fmt.Errorf("入口 SNI 含非法字符")

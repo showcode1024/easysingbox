@@ -14,6 +14,14 @@ import (
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 )
 
+func sampleBeforeRestart(ctx context.Context) error {
+	return agent.SampleViaSocket(ctx, paths.AgentSocket())
+}
+
+func stateManager(path string) config.Manager {
+	return config.NewManager(path, sampleBeforeRestart, func(err error) { fmt.Fprintln(os.Stderr, err) })
+}
+
 func runConfig(args []string) int {
 	setPrivateUmask()
 	if len(args) < 1 {
@@ -37,10 +45,7 @@ func runConfig(args []string) int {
 		return 2
 	}
 	if args[0] == "apply" || args[0] == "recover" || args[0] == "restart" {
-		sampleFn := func(ctx context.Context) error {
-			return agent.SampleViaSocket(ctx, paths.AgentSocket())
-		}
-		if err := config.ApplyLocal(context.Background(), *candidate, *force, args[0], sampleFn); err != nil {
+		if err := config.ApplyLocal(context.Background(), *candidate, *force, args[0], sampleBeforeRestart); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}

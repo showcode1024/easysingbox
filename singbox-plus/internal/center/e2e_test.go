@@ -174,6 +174,9 @@ func TestE2ECenterAgentFullLifecycle(t *testing.T) {
 	usersData, _ := store.ListUsers("")
 	uid := usersData["users"].([]map[string]any)[0]["id"].(string)
 
+	if summary, err := store.Overview(); err != nil || summary["unsynced_nodes"] != 0 {
+		t.Fatalf("initial config was not acknowledged: %v %v", summary, err)
+	}
 	// 3. Report traffic + activity with duplicate report_id idempotency check.
 	today := time.Now().UTC().Add(8 * time.Hour).Format("2006-01-02")
 	syncReq := model.SyncRequest{
@@ -215,6 +218,9 @@ func TestE2ECenterAgentFullLifecycle(t *testing.T) {
 	if createResp.StatusCode != 201 {
 		t.Fatalf("create bob status=%d", createResp.StatusCode)
 	}
+	if summary, err := store.Overview(); err != nil || summary["unsynced_nodes"] != 1 {
+		t.Fatalf("missing pending revision before first pull: %v %v", summary, err)
+	}
 	syncReq.ReportID = ""
 	syncReq.AppliedRevision = sr1.Revision
 	_, b3 := httpDo("POST", "/api/agent/sync", syncReq, "", "", cfg.NodeToken)
@@ -244,6 +250,17 @@ func TestE2ECenterAgentFullLifecycle(t *testing.T) {
 		t.Fatalf("subscription clash status=%d body=%s", subResp.StatusCode, subBody)
 	}
 
+	if subInfo["nodes_count"] != 1 {
+		t.Fatal("heartbeat without inventory cleared subscriptions")
+	}
+	syncReq.Inbounds = []model.InboundInfo{}
+	if r, body := httpDo("POST", "/api/agent/sync", syncReq, "", "", cfg.NodeToken); r.StatusCode != 200 {
+		t.Fatal(string(body))
+	}
+	subInfo, err = store.SubscriptionInfo(sr4.Users[0].ID, "admin", false, nil)
+	if err != nil || subInfo["nodes_count"] != 0 {
+		t.Fatal("last inbound still appears in subscription", err)
+	}
 	// 5. Revoke node -> real agent sync-once receives 401 and auto-detaches to standalone.
 	revResp, _ := httpDo("POST", fmt.Sprintf("/api/admin/nodes/%s/revoke", nodeID), map[string]any{}, cookie, csrf, "")
 	if revResp.StatusCode != 200 {

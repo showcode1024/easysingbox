@@ -23,7 +23,17 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
 | `snell` | `snell=41456` | 指定 Snell v6（TCP，固定 `mode: default`，可与 TUIC UDP 复用端口）节点端口（`10000-65535`）。 |
 | `-y` / `--yes` | `-y` | 静默使用预设默认密钥与 SNI，跳过交互提问。 |
 
-> 已存在有效的 `/etc/sing-box/sb.json` 时，重新运行安装脚本会自动沿用，不会覆盖。
+> 重新安装会沿用有效的 `/etc/sing-box/sb.json`。已有文件校验失败时会停止，避免覆盖。首次安装时，使用 `-y` 的服务器会共用源码中的预设凭据。省略 `-y` 可随机生成凭据。
+
+同时指定多个协议时，脚本会一次性校验并应用全部节点。端口冲突时，本批次不会添加任何节点。
+
+在 `sb` 中修改 VLESS 或 TUIC 的 SNI、SS-2022 服务端密钥只影响所选节点。未单独设置的节点继续沿用全局默认值。修改端口或切换直出与中转时，自动生成的标签会同步更新。
+
+### 3. 更新面板与旧版保护
+
+- `sb` → `8) 更新面板` 从 `singbox-plus-v<版本>` Release 下载 `install-singbox.sh` 和 `SHA256SUMS`，校验后安装同版本的节点辅助程序。旧 Release 缺少脚本时会停止。自定义 `SCRIPT_URL` 时，仍需在该 URL 后加 `.sha256` 提供校验文件。
+- 从旧版更新脚本首次切换时，可下载上方新版脚本，使用 `bash install-singbox.sh upgrade` 更新已有的 `sb.json` 部署。备份位于 `/etc/sing-box/backups/`，保留最近 3 份。
+- 只有 `ysq-state.db`、`state.db`、旧 Agent 配置或核心配置而缺少 `sb.json` 时，脚本会备份并停止。旧版 v1 请保留原部署，另行安装新版、重新接入并验证后再切换。
 
 ---
 
@@ -40,10 +50,11 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
    - `state`：节点 / 落地 / 用户 / 分流域名 / Rule Set / 展示 IP 的强类型 CRUD 与中文表格输出；
    - `agent`：Protocol v2 轻量中控客户端（60s 单循环采样与同步、幂等 `report_id` 防双计、纯内存域名/来源 IP 每日计数聚合、`401` 自动解绑回归单机）。
 2. **`center-panel`**（可选网页中控，纯 Go + `modernc.org/sqlite` + `//go:embed`）：
-   - 单文件静态二进制，内置网页界面与 9 张表精简 SQLite Schema（`admins`, `sessions`, `settings`, `nodes`, `users`, `assignments`, `traffic_daily`, `activity_daily`, `audit`）；
+   - 单文件静态二进制，内置网页界面与 10 张 SQLite 表（`admins`, `sessions`, `settings`, `nodes`, `users`, `assignments`, `traffic_daily`, `traffic_total`, `activity_daily`, `audit`）；
    - 仅保留 2 个 Agent 接口：`POST /api/agent/join` 与 `POST /api/agent/sync`；
-   - 使用 `desired_hash` 变更驱动 `revision`，自动处理新增/禁用/超配额/跨月恢复；
-   - 行为分析按天保留（默认 30 天，可调 1–90 天），展示每日访问趋势、域名 Top 与来源 IP Top；流量按天保留 180 天；
+   - 用户和授权变更会立即更新受影响节点的目标版本。节点按 60 秒周期拉取，应用成功后立即确认，确认失败时由下次同步补报。同步时仍会检查超额和跨月恢复；
+   - 行为分析默认保留 30 天，可调 1–90 天。日志轮转后从上次读到的位置补读，最多追踪两个保留分片。Agent 重启或旧分片已被清理时，访问次数仍可能偏少；
+   - 流量日明细保留 180 天。累计额度和历史总量单独按用户与节点保存，清理明细不影响累计值。旧版 v2 数据库首次打开时从现存明细回填，已经删除的明细无法恢复。永久删除用户仍会删除其流量记录；
    - 在线更新使用 GitHub Release + `SHA256SUMS` 严格校验与空库 `--check` 自检。
 3. **`install-singbox.sh`**（轻量交互壳）：
    - 仅负责依赖安装、systemd/OpenRC 服务管理、升级备份（保留最近 3 份）与菜单输入，全部状态校验与 CRUD 均委托给 `singbox-plus state`。
@@ -86,6 +97,19 @@ center-panel --install-service --data-dir /var/lib/singbox-center --origin https
 center-panel --uninstall-service
 ```
 
+### 反向代理与限流
+
+中控只对来自回环地址的连接读取转发头，按单层本机反代处理。优先使用 `X-Forwarded-For` 最右端的地址，缺少该头时读取 `X-Real-IP`。请让本机反代覆盖这两个请求头，并传递与 `--origin` 一致的 Host。多层反代应先在可信代理层解析客户端地址。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8099;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+```
+
 ### 源码构建
 ```bash
 cd singbox-plus
@@ -96,9 +120,12 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o center-panel ./cmd/center-pane
 ### 节点接入中控
 在网页中控新增服务器获得一次性接入码后，在节点执行 `sb` → `10) 中控连接管理` → `1) HTTPS 连接中控`，粘贴 `HTTPS地址|接入码`，选择是否导入本机现有用户即可完成接入。
 
-> **协议说明**：本版使用 `PROTOCOL = 2` 与 9 张表精简结构，不兼容旧版 v1 Agent 与旧版 `bbolt` 账本。升级后请同时更新中控与节点并重新接入。
+> **协议说明**：本版使用 `PROTOCOL = 2`，不兼容旧版 v1 Agent 与旧版 `bbolt` 账本。升级后请同时更新中控与节点并重新接入。
 
----
+### 配置生效与订阅
+
+- 节点在核心重启前尝试通知运行中的 Agent 采样。Agent 不在线、采样异常或超时仍可能产生统计缺口。用户改名等未改变核心配置的操作通常无需重启。增删生效用户或更换生效凭据仍可能重启核心，短暂中断现有连接。
+- 本地导出和中控订阅共享四种协议的代理参数与分享链接编码。本地 YAML 默认包含 `DIRECT` 和 `GEOIP,CN,DIRECT`，中控默认使用 `MATCH,PROXY`，可在设置中自定义模板。
 
 ## 📂 文件与路径结构
 
@@ -125,3 +152,13 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o center-panel ./cmd/center-pane
 - **系统支持**：Debian 10+ / Ubuntu 20.04+ / CentOS 7+ / Rocky / AlmaLinux / Alpine 3.16+ / Docker / LXC。
 - **端口预留**：`127.0.0.1:41453`（V2Ray Stats API）和 `127.0.0.1:41452`（主备切换 Clash API）仅监听回环地址。
 - **全链路零 Python 依赖**：节点端与中控端均无需 Python 或 `grpcurl`。
+
+## 回归测试
+
+```bash
+(cd singbox-plus && go test -race ./... && go vet ./...)
+bash -n install-singbox.sh
+for t in tests/{menu,update-binary,installer,rule-set-http-client}.sh; do bash "$t" || exit 1; done
+```
+
+Linux 集成测试还需要 `jq`、`ip`、`unshare` 和项目发布的核心。运行 `sudo bash tests/runtime-linux.sh /path/to/singbox-plus /path/to/sing-box`，测试会在独立网络命名空间和临时目录内执行安装、修改分流、升级、启动与重启。系统服务管理和公网地址探测使用模拟值。

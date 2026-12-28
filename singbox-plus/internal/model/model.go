@@ -128,7 +128,7 @@ type SyncRequest struct {
 	AppliedRevision int64          `json:"applied_revision"`
 	ServiceRunning  bool           `json:"service_running"`
 	LastError       string         `json:"last_error,omitempty"`
-	Inbounds        []InboundInfo  `json:"inbounds,omitempty"`
+	Inbounds        []InboundInfo  `json:"inbounds,omitzero"`
 	ReportID        string         `json:"report_id,omitempty"`
 	TrafficDelta    []TrafficDelta `json:"traffic_delta,omitempty"`
 	DomainCounts    []ActivityItem `json:"domain_counts,omitempty"`

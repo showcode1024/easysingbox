@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/logrot"
 )
 
 func TestAggregatorScanBasicAndRotation(t *testing.T) {
@@ -108,5 +110,38 @@ func TestAggregatorConnAndKeyLimits(t *testing.T) {
 	}
 	if _, evicted := agg.connIP["0"]; evicted {
 		t.Fatal("expected oldest conn id 0 to be evicted")
+	}
+}
+
+func TestScanAcrossTwoRotations(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sing-box.log")
+	w, err := logrot.NewWriter(logrot.Options{Dir: dir, MaxBytes: 220, Keep: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	a := NewAggregator()
+	scan := func() (map[string]int, map[string]int) {
+		return a.Scan(path, "2026-12-28", map[string]bool{"user": true})
+	}
+	line := func(text string) {
+		if err := w.WriteLine([]byte(fmt.Sprintf("[42 1ms] inbound/vless[v1]: %-99s\n", text))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan()
+	line("[user] inbound connection to previous.example:443")
+	scan()
+	line("inbound connection from 192.0.2.1:12345")
+	for i := 1; i <= 3; i++ {
+		line(fmt.Sprintf("[user] inbound connection to %d.example:443", i))
+	}
+	domains, sources := scan()
+	if len(domains) != 3 || domains["2026-12-28|user|previous.example"] != 0 || sources["2026-12-28|user|192.0.2.1"] != 3 {
+		t.Fatalf("domains=%v sources=%v", domains, sources)
+	}
+	if d, s := scan(); len(d)+len(s) != 0 {
+		t.Fatalf("recounted %v %v", d, s)
 	}
 }

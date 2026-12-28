@@ -39,7 +39,7 @@ func parseIndices(raw string) ([]int, error) {
 func runState(args []string) int {
 	setPrivateUmask()
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "Usage: singbox-plus state <init|validate|list-nodes|list-landings|list-users|list-rules|check-port|next-port|node-add|node-edit|node-del|landing-add|landing-edit|landing-del|user-add|user-edit|user-del|domain-add|domain-del|rule-add|rule-del|set-ip> [flags]")
+		fmt.Fprintln(os.Stderr, "Usage: singbox-plus state <init|validate|list-nodes|list-landings|list-users|list-rules|check-port|next-port|node-add|node-add-batch|node-edit|node-del|landing-add|landing-edit|landing-del|user-add|user-edit|user-del|domain-add|domain-del|rule-add|rule-del|set-ip> [flags]")
 		return 2
 	}
 	sub := args[0]
@@ -48,7 +48,7 @@ func runState(args []string) int {
 	statePath := fs.String("state", paths.StateFile(), "sb.json path")
 	ctx := context.Background()
 	ops := func() config.StateOps {
-		return config.StateOps{StatePath: *statePath}
+		return config.StateOps{StatePath: *statePath, NewMgr: stateManager}
 	}
 	printJSON := func(v any) int {
 		b, err := json.Marshal(v)
@@ -147,6 +147,23 @@ func runState(args []string) int {
 			return fail(err)
 		}
 		fmt.Println(p)
+		return 0
+	case "node-add-batch":
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		var batch []config.NodeAddOptions
+		for _, arg := range fs.Args() {
+			kind, raw, _ := strings.Cut(arg, "=")
+			port, err := strconv.Atoi(raw)
+			if err != nil {
+				return fail(fmt.Errorf("节点参数应为 协议=端口: %s", arg))
+			}
+			batch = append(batch, config.NodeAddOptions{Type: kind, Port: port})
+		}
+		if _, err := ops().NodeAddBatch(ctx, batch); err != nil {
+			return fail(err)
+		}
 		return 0
 	case "node-add":
 		var o config.NodeAddOptions

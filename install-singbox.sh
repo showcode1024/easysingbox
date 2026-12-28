@@ -5,9 +5,8 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.28.2"
+VERSION="2026.12.29.1"
 INSTALLER_NAME="install-singbox.sh"
-DEFAULT_SCRIPT_URL="https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
@@ -41,6 +40,8 @@ SINGBOX_PLUS_BIN="${TEST_ROOT}/usr/local/libexec/singbox-plus"
 CONFIG_DIR="${TEST_ROOT}/etc/sing-box"
 CONFIG_FILE="${TEST_ROOT}/etc/sing-box/config.json"
 STATE_FILE="${TEST_ROOT}/etc/sing-box/sb.json"
+LEGACY_STATE="$CONFIG_DIR/ysq-state.db"
+LEGACY_AGENT="${TEST_ROOT}/etc/ysq-agent/config.json"
 CERT_DIR="${TEST_ROOT}/etc/sing-box/cert"
 LOG_FILE="${TEST_ROOT}/var/log/sing-box/sing-box.log"
 INFO_FILE="${TEST_ROOT}/root/singbox-node-info.txt"
@@ -103,7 +104,6 @@ trap cleanup_tmp EXIT
 new_work_dir() {
   local d
   d="$(mktemp -d "${TMPDIR:-/tmp}/singbox-work.XXXXXXXX")" || return 1
-  TEMP_DIRS+=("$d")
   printf '%s\n' "$d"
 }
 
@@ -263,11 +263,13 @@ ensure_singbox_user() {
 }
 
 ensure_dirs() {
-  mkdir -p "$CONFIG_DIR" "$CERT_DIR" "$CORE_DATA_DIR" "$CORE_LOG_DIR" "$(dirname "$CORE_PID_FILE")" "$(dirname "$INFO_FILE")"
-  chmod 750 "$CONFIG_DIR" "$CERT_DIR" "$CORE_DATA_DIR" "$CORE_LOG_DIR" 2>/dev/null || true
-  if [ -z "$TEST_ROOT" ] && getent group sing-box >/dev/null 2>&1; then
-    chown root:sing-box "$CONFIG_DIR" "$CERT_DIR" 2>/dev/null || true
-    chown sing-box:sing-box "$CORE_DATA_DIR" "$CORE_LOG_DIR" 2>/dev/null || true
+  ensure_singbox_user || return 1
+  mkdir -p "$CONFIG_DIR" "$CERT_DIR" "$CORE_DATA_DIR" "$CORE_LOG_DIR" "$(dirname "$CORE_PID_FILE")" "$(dirname "$INFO_FILE")" || return 1
+  chmod 750 "$CONFIG_DIR" "$CERT_DIR" "$CORE_DATA_DIR" "$CORE_LOG_DIR" || return 1
+  if [ -z "$TEST_ROOT" ]; then
+    id -u sing-box >/dev/null || die "未能创建 sing-box 服务用户。"
+    chown root:sing-box "$CONFIG_DIR" "$CERT_DIR" || die "无法设置配置目录权限。"
+    chown sing-box:sing-box "$CORE_DATA_DIR" "$CORE_LOG_DIR" || die "无法设置服务目录权限。"
   fi
 }
 
@@ -288,7 +290,10 @@ singbox_bin_works() {
 
 singbox_plus_works() {
   local bin="${1:-$SINGBOX_PLUS_BIN}"
-  [ -n "$bin" ] && [ -x "$bin" ] && "$bin" version >/dev/null 2>&1
+  local help
+  [ -x "$bin" ] && "$bin" version >/dev/null 2>&1 || return 1
+  help="$("$bin" --help 2>/dev/null)" || return 1
+  [[ "$help" == *"  state node-add-batch "* && "$help" == *"  config "* ]]
 }
 
 singbox_plus_current_version() {
@@ -350,6 +355,10 @@ activate_binary() {
   mv -f "$stage" "$dest"
 }
 
+release_checksum() {
+  awk -v f="$1" '{n=$2; sub(/^\*/,"",n); sub(/^\.\//,"",n); if (n==f) {print $1; exit}}' "$2"
+}
+
 install_github_release() {
   local kind="$1" arch version tag_prefix repo fallback bin_name dest fatal=0
   local base tar_name tmp_dir tar_file sums_file expect actual found_bin
@@ -367,6 +376,7 @@ install_github_release() {
 
   arch="$(normalize_arch)"
   tmp_dir="$(new_work_dir)" || return 1
+  TEMP_DIRS+=("$tmp_dir")
   if ! valid_version "$version"; then
     warn "无法获取 ${bin_name} 最新版本号，使用默认 ${fallback}。"
     version="$fallback"
@@ -388,7 +398,7 @@ install_github_release() {
   curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$sums_file" "${base}/SHA256SUMS" \
     || { _fail_dl "无法下载 ${bin_name} SHA256SUMS 校验文件，已拒绝安装。"; return 1; }
 
-  expect="$(awk -v f="$tar_name" '{n=$2; sub(/^\.\//,"",n); sub(/^\*/,"",n); if (n==f) {print $1; exit}}' "$sums_file")"
+  expect="$(release_checksum "$tar_name" "$sums_file")"
   actual="$(sha256sum "$tar_file" | awk '{print $1}')"
   if ! [[ "$expect" =~ ^[0-9a-fA-F]{64}$ ]] || [ "${expect,,}" != "${actual,,}" ]; then
     _fail_dl "${bin_name} SHA256 校验失败。"
@@ -429,21 +439,23 @@ prepare_releases() {
 
 install_prepared_binaries() {
   [ -n "$PREPARED" ] || return 0
-  local name dest
+  local name dest restart_agent=0
+  if [ -f "$PREPARED/singbox-plus" ] && agent_binding_present && agent_service_is_active; then restart_agent=1; fi
   for name in sing-box singbox-plus; do
     [ -f "$PREPARED/$name" ] || continue
     dest="$CORE_BIN_FILE"
     [ "$name" = "singbox-plus" ] && dest="$SINGBOX_PLUS_BIN"
     mkdir -p "$(dirname "$dest")"
-    install -m 755 "$PREPARED/$name" "$dest.new.$WORK_TAG" && mv -f "$dest.new.$WORK_TAG" "$dest"
+    install -m 755 "$PREPARED/$name" "$dest.new.$WORK_TAG" && mv -f "$dest.new.$WORK_TAG" "$dest" || return 1
   done
   rm -rf "$PREPARED"
   PREPARED=""
+  if [ "$restart_agent" = 1 ]; then agent_service_start || return 1; fi
 }
 
 state_cli() {
   ensure_singbox_plus || return 1
-  "$SINGBOX_PLUS_BIN" state "$@" --state "$STATE_FILE"
+  "$SINGBOX_PLUS_BIN" state "$1" --state "$STATE_FILE" "${@:2}"
 }
 
 config_cli() {
@@ -482,7 +494,6 @@ ensure_singbox_service() {
     printf '[Service]\nRestart=always\n' > "$CORE_SYSTEMD_FILE"
     return 0
   }
-  ensure_singbox_user
   local sb_bin unit_limit="" svc_limit=""
   sb_bin="$(resolve_singbox_bin)"
   [ -n "$sb_bin" ] || die "未找到 sing-box 可执行文件。"
@@ -814,8 +825,12 @@ detect_location() {
 # -------------------------
 # 备份 / 下载 / 快捷入口
 # -------------------------
+legacy_present() {
+  [ -f "$LEGACY_STATE" ] || [ -f "$CONFIG_DIR/state.db" ] || [ -f "$LEGACY_AGENT" ]
+}
+
 backup_upgrade() {
-  [ -f "$STATE_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ] || return 0
+  [ -f "$STATE_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ] || [ -f "$CONFIG_FILE" ] || legacy_present || return 0
   local dir file active=0 rc=0
   local -a old_backups=()
   mkdir -p "$CONFIG_DIR/backups" && chmod 700 "$CONFIG_DIR/backups" || return 1
@@ -830,7 +845,7 @@ backup_upgrade() {
       [ -f "$src" ] || return 0
       mkdir -p "$dir$(dirname "$src")" && cp -p "$src" "$dir$src"
     }
-    for file in "$AGENT_CONFIG_FILE" "$CONFIG_FILE" "$STATE_FILE" "$CERT_DIR"/* "$INSTALLER_FILE" "$CORE_BIN_FILE" "$SINGBOX_PLUS_BIN" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE"; do
+    for file in "$LEGACY_STATE" "$CONFIG_DIR/state.db" "$LEGACY_AGENT" "$AGENT_CONFIG_FILE" "$AGENT_DATA_DIR/state.json" "$CONFIG_FILE" "$STATE_FILE" "$CERT_DIR"/* "$INSTALLER_FILE" "$CORE_BIN_FILE" "$SINGBOX_PLUS_BIN" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE"; do
       copy_backup "$file" || exit 1
     done
   ) || rc=1
@@ -842,6 +857,10 @@ backup_upgrade() {
   fi
   info "升级备份保存在 $dir"
   UPGRADE_BACKUP="$dir"
+  if [ ! -f "$STATE_FILE" ] && { legacy_present || [ -f "$CONFIG_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ]; }; then
+    err "已有配置但缺少 sb.json，已备份并停止，未覆盖原配置。旧版请单独部署并重新接入。"
+    return 1
+  fi
 }
 
 save_self() {
@@ -935,7 +954,7 @@ add_node_wizard() {
 
 modify_node_wizard() {
   need_state
-  local count idx port sni out_mode lid bak psk block_cn node_type cur_out
+  local count idx port sni out_mode lid bak psk ss_key block_cn node_type cur_out
   local -a flags=()
   count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
   if [ "$count" -eq 0 ]; then
@@ -955,8 +974,11 @@ modify_node_wizard() {
   read_line "新端口（留空不改）: " port || return $?
   [ -z "$port" ] || flags+=(--port "$port")
   if [[ "$node_type" == vless* || "$node_type" == tuic* ]]; then
-    read_line "新 SNI（留空不改）: " sni || return $?
+    read_line "新 SNI（仅此节点，留空不改）: " sni || return $?
     [ -z "$sni" ] || flags+=(--sni "$sni")
+  elif [[ "$node_type" == ss2022* ]]; then
+    read_line "新 SS-2022 服务端密钥（仅此节点，留空不改）: " ss_key || return $?
+    [ -z "$ss_key" ] || flags+=(--ss2022-key "$ss_key")
   elif [[ "$node_type" == snell* ]]; then
     read_line "新 Snell PSK（留空不改）: " psk || return $?
     [ -z "$psk" ] || flags+=(--psk "$psk")
@@ -1059,8 +1081,9 @@ domain_list_add() {
   read_line "输入要${label}的域名（空格或逗号分隔，0 返回）: " raw || return $?
   raw="${raw//,/ }"
   [ -n "$(trim "$raw")" ] && [ "$(trim "$raw")" != "0" ] || return "$CANCEL_RC"
-  # shellcheck disable=SC2086
-  state_cli domain-add --list "$list" $raw >/dev/null || return 1
+  local -a domains
+  read -ra domains <<<"$raw"
+  state_cli domain-add --list "$list" -- "${domains[@]}" >/dev/null || return 1
   ok "已更新${label}列表。"
 }
 
@@ -1239,7 +1262,8 @@ update_core_wizard() {
   confirm_or_cancel "确认更新 sing-box 至 v${latest}？输入 y: " y || return $?
   SINGBOX_VERSION="$latest" prepare_releases force || return 1
   backup_upgrade || return 1
-  install_prepared_binaries
+  install_prepared_binaries || return 1
+  ensure_dirs || return 1
   ensure_singbox_service
   config_cli restart || return 1
   ok "核心已更新至 v${latest}。"
@@ -1248,23 +1272,36 @@ update_core_wizard() {
 update_panel_wizard() {
   need_state
   step "更新面板"
-  local url="${SCRIPT_URL:-$DEFAULT_SCRIPT_URL}" wd tmp sums expect actual
-  wd="$(new_work_dir)"
+  local url="${SCRIPT_URL:-}" sums_url wd tmp sums expect actual ver="${SINGBOX_PLUS_VERSION:-}"
+  if [ -n "$url" ]; then
+    sums_url="${url}.sha256"
+  else
+    ver="${ver:-$(get_latest_singbox_plus_version)}"
+    valid_version "$ver" || die "无法获取面板发布版本。"
+    local base="https://github.com/${SINGBOX_PLUS_REPO}/releases/download/singbox-plus-v${ver}"
+    url="$base/$INSTALLER_NAME"
+    sums_url="$base/SHA256SUMS"
+  fi
+  wd="$(new_work_dir)" || return 1
+  TEMP_DIRS+=("$wd")
   tmp="${wd}/${INSTALLER_NAME}"
-  sums="${wd}/${INSTALLER_NAME}.sha256"
+  sums="$wd/SHA256SUMS"
   curl --proto '=https' --tlsv1.2 -fsSL --max-time 30 -o "$tmp" "$url" || die "下载失败。"
-  head -n 1 "$tmp" | grep -qE '^#!/.*bash' || die "下载内容不是有效的 bash 脚本。"
-  bash -n "$tmp" || die "候选脚本语法错误。"
-  curl --proto '=https' --tlsv1.2 -fsSL --max-time 15 -o "$sums" "${url}.sha256" \
-    || die "无法下载 install-singbox.sh.sha256 校验文件，已拒绝覆盖。"
-  expect="$(awk 'NR==1{print $1}' "$sums")"
+  curl --proto '=https' --tlsv1.2 -fsSL --max-time 15 -o "$sums" "$sums_url" || die "无法下载校验清单，已拒绝覆盖。"
+  if [ -n "${SCRIPT_URL:-}" ]; then
+    expect="$(awk 'NR==1{print $1}' "$sums")"
+  else
+    expect="$(release_checksum "$INSTALLER_NAME" "$sums")"
+  fi
   actual="$(sha256sum "$tmp" | awk '{print $1}')"
   if ! [[ "$expect" =~ ^[0-9a-fA-F]{64}$ ]] || [ "${expect,,}" != "${actual,,}" ]; then
     die "install-singbox.sh SHA256 校验失败，已拒绝覆盖。"
   fi
+  head -n 1 "$tmp" | grep -qE '^#!/.*bash' || die "下载内容不是有效的 bash 脚本。"
+  bash -n "$tmp" || die "候选脚本语法错误。"
   ok "install-singbox.sh SHA256 校验通过。"
   confirm_or_cancel "确认执行候选脚本升级？输入 y: " y || return $?
-  bash "$tmp" upgrade || return 1
+  SINGBOX_PLUS_VERSION="$ver" bash "$tmp" upgrade || return 1
   ok "面板已更新。"
   return "$RESTART_PANEL_RC"
 }
@@ -1462,12 +1499,14 @@ install_wizard() {
   install_deps
   backup_upgrade || return 1
   prepare_releases install || return 1
-  install_prepared_binaries
-  ensure_dirs
+  install_prepared_binaries || return 1
+  ensure_dirs || return 1
   ensure_singbox_service
   service_enable || warn "未能自动开启 sing-box 开机自启。"
 
-  if [ -f "$STATE_FILE" ] && state_cli validate >/dev/null 2>&1; then
+  config_cli recover || return 1
+  if [ -f "$STATE_FILE" ]; then
+    state_cli validate || die "已有 sb.json 校验失败，拒绝重新初始化。"
     ok "沿用已有有效状态文件 ${STATE_FILE}。"
   else
     local ip_ver="ipv4" ip="" loc_info cc flag loc sni="$DEFAULT_SNI"
@@ -1489,12 +1528,17 @@ install_wizard() {
     state_cli init "${init_flags[@]}" --server-ip "$ip" --ip-version "$ip_ver" --country "$cc" --flag "$flag" --loc "$loc" --sni "$sni" || die "初始化 sb.json 失败。"
   fi
 
-  { [ -z "$CLI_VLESS_PORT" ] || [ "$CLI_VLESS_PORT" = "0" ]; } || state_cli node-add --type vless --port "$CLI_VLESS_PORT" >/dev/null
-  { [ -z "$CLI_TUIC_PORT" ] || [ "$CLI_TUIC_PORT" = "0" ]; } || state_cli node-add --type tuic --port "$CLI_TUIC_PORT" >/dev/null
-  { [ -z "$CLI_SS2022_PORT" ] || [ "$CLI_SS2022_PORT" = "0" ]; } || state_cli node-add --type ss2022 --port "$CLI_SS2022_PORT" >/dev/null
-  { [ -z "$CLI_SNELL_PORT" ] || [ "$CLI_SNELL_PORT" = "0" ]; } || state_cli node-add --type snell --port "$CLI_SNELL_PORT" >/dev/null
-
-  config_cli apply --force || die "首次应用配置失败。"
+  local entry
+  local -a nodes=()
+  for entry in "vless=$CLI_VLESS_PORT" "tuic=$CLI_TUIC_PORT" "ss2022=$CLI_SS2022_PORT" "snell=$CLI_SNELL_PORT"; do
+    case "${entry#*=}" in ''|0) continue ;; esac
+    nodes+=("$entry")
+  done
+  if [ "${#nodes[@]}" -gt 0 ]; then
+    state_cli node-add-batch "${nodes[@]}" || die "批量添加节点失败。"
+  else
+    config_cli apply || die "首次应用配置失败。"
+  fi
   sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
   save_self
   install_panel_wrapper
@@ -1503,13 +1547,13 @@ install_wizard() {
 
 upgrade_action() {
   need_root
-  need_state
   step "更新面板"
   install_deps
   backup_upgrade || return 1
+  need_state
   prepare_releases upgrade || return 1
-  install_prepared_binaries
-  ensure_dirs
+  install_prepared_binaries || return 1
+  ensure_dirs || return 1
   ensure_singbox_service
   service_enable || warn "未能自动开启 sing-box 开机自启。"
   config_cli recover || return 1

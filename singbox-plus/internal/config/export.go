@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/url"
-	"strconv"
 	"strings"
+
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/subscription"
 )
 
 const header = `mixed-port: 7890
@@ -30,7 +31,6 @@ dns:
 
 `
 
-func encode(text string) string { return strings.ReplaceAll(url.QueryEscape(text), "+", "%20") }
 func nonempty(v string) string {
 	if v == "" {
 		return "-"
@@ -39,49 +39,19 @@ func nonempty(v string) string {
 }
 
 func link(s, n, u object, name string) (object, string) {
-	kind := protocol(n)
-	server := str(s, "server_ip")
-	host := net.JoinHostPort(strings.Trim(server, "[]"), strconv.Itoa(port(n)))
-	uid, pass := str(u, "uuid"), str(u, "tuic_pass")
-	proxy := object{"name": name, "type": kind, "server": server, "port": port(n)}
-	var uri string
-	switch kind {
-	case "vless":
-		proxy["uuid"] = uid
-		proxy["network"] = "tcp"
-		proxy["udp"] = true
-		proxy["tls"] = true
-		proxy["flow"] = "xtls-rprx-vision"
-		proxy["servername"] = s["reality_sni"]
-		proxy["client-fingerprint"] = "chrome"
-		proxy["reality-opts"] = object{"public-key": s["public_key"], "short-id": s["short_id"]}
-		uri = fmt.Sprintf("vless://%s@%s?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp&headerType=none", encode(uid), host, encode(str(s, "reality_sni")), encode(str(s, "public_key")), encode(str(s, "short_id")))
-	case "tuic":
-		proxy["uuid"] = uid
-		proxy["password"] = pass
-		proxy["alpn"] = []string{"h3"}
-		proxy["sni"] = s["tuic_sni"]
-		proxy["skip-cert-verify"] = true
-		proxy["congestion-controller"] = "bbr"
-		proxy["udp-relay-mode"] = "native"
-		uri = fmt.Sprintf("tuic://%s:%s@%s?congestion_control=bbr&alpn=h3&sni=%s&allow_insecure=1", encode(uid), encode(pass), host, encode(str(s, "tuic_sni")))
-	case "ss2022":
-		combined := str(s, "ss2022_pass") + ":" + str(u, "ss2022_pass")
-		proxy["type"] = "ss"
-		proxy["cipher"] = method
-		proxy["password"] = combined
-		proxy["udp"] = true
-		uri = "ss://" + method + ":" + encode(combined) + "@" + host
-	case "snell":
-		proxy["psk"] = get(n, "psk", s["snell_psk"])
-		proxy["userkey"] = str(u, "snell_userkey")
-		proxy["version"] = 6
-		proxy["mode"] = "default"
-		proxy["udp"] = true
-		proxy["reuse"] = true
-		uri = "snell://" + encode(str(proxy, "psk")) + "@" + host + "?version=6&reuse=true&mode=default&userkey=" + encode(str(u, "snell_userkey"))
+	ib := model.InboundInfo{
+		Type: protocol(n), Server: str(s, "server_ip"), Port: port(n),
+		SNI: schema.NodeSNI(s, n), PublicKey: str(s, "public_key"), ShortID: str(s, "short_id"),
+		ServerKey: schema.NodeServerKey(s, n), PSK: str(n, "psk"),
 	}
-	return proxy, uri + "#" + encode(str(n, "name")+"-"+str(u, "name"))
+	if ib.Type == "tuic" {
+		ib.SkipCertVerify = true
+	}
+	if ib.PSK == "" {
+		ib.PSK = str(s, "snell_psk")
+	}
+	user := model.InventoryUser{UUID: str(u, "uuid"), TUICPass: str(u, "tuic_pass"), SS2022Pass: str(u, "ss2022_pass"), SnellUserKey: str(u, "snell_userkey")}
+	return subscription.Build(ib, user, name, str(n, "name")+"-"+str(u, "name"))
 }
 
 func nodeInfo(w *bytes.Buffer, s, n, u, l object, uri string) {
@@ -110,7 +80,8 @@ func nodeInfo(w *bytes.Buffer, s, n, u, l object, uri string) {
 		if n["block_cn"] == true {
 			policy = "已开启（拒绝 CN 源 IP）"
 		}
-		fmt.Fprintf(w, "加密方式: %s\nSS-2022 服务端密钥: %s\nSS-2022 用户密钥: %s\nSS-2022 客户端密码: %s:%s\n禁CN直连: %s\n", method, s["ss2022_pass"], u["ss2022_pass"], s["ss2022_pass"], u["ss2022_pass"], policy)
+		key := schema.NodeServerKey(s, n)
+		fmt.Fprintf(w, "加密方式: %s\nSS-2022 服务端密钥: %s\nSS-2022 用户密钥: %s\nSS-2022 客户端密码: %s:%s\n禁CN直连: %s\n", method, key, u["ss2022_pass"], key, u["ss2022_pass"], policy)
 	case "snell":
 		fmt.Fprintf(w, "Snell 版本: v6 (mode: default)\nSnell PSK: %s\nSnell UserKey: %s\n", get(n, "psk", s["snell_psk"]), u["snell_userkey"])
 	default:
@@ -149,7 +120,7 @@ func Export(s object, p Paths, selected string) ([]byte, []byte, error) {
 	}
 	fmt.Fprintf(&info, "REALITY PublicKey: %s\nShortID: %s\nTUIC Password: %s\nSS-2022 User Key: %s\nSnell UserKey: %s\n", s["public_key"], s["short_id"], nonempty(str(first, "tuic_pass")), nonempty(str(first, "ss2022_pass")), nonempty(str(first, "snell_userkey")))
 	if selected == "" && str(s, "ss2022_pass") != "" {
-		fmt.Fprintf(&info, "SS-2022 Method: %s\nSS-2022 Server Key: %s\n", method, s["ss2022_pass"])
+		fmt.Fprintf(&info, "SS-2022 Method: %s\nSS-2022 Default Server Key: %s\n", method, s["ss2022_pass"])
 	}
 	fmt.Fprintf(&info, "V2Ray API: 127.0.0.1:41453 (仅本机)\n配置文件: %s\n状态文件: %s\n节点信息: %s\nYAML配置: %s\n\n", p.Core, p.State, p.Info, p.YAML)
 	if len(nodes) == 0 {

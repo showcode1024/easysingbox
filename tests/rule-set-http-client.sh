@@ -13,10 +13,12 @@ trap 'rm -rf -- "$test_root"' EXIT
   source ./install-singbox.sh
   ACTION_WRITE_LOCKED=1
   render_config() {
+    local state="$STATE_FILE"
+    if command -v cygpath >/dev/null 2>&1; then state="$(cygpath -w "$state")"; fi
     if [ -n "$TEST_PLUS" ]; then
-      "$TEST_PLUS" config render > "$CONFIG_FILE"
+      "$TEST_PLUS" config render --state "$state" > "$CONFIG_FILE"
     else
-      (cd singbox-plus && go run ./cmd/singbox-plus config render) > "$CONFIG_FILE"
+      (cd singbox-plus && go run ./cmd/singbox-plus config render --state "$state") > "$CONFIG_FILE"
     fi
   }
   mkdir -p "$CONFIG_DIR"

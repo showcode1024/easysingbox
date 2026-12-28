@@ -108,6 +108,16 @@ jobs:
             exit 1
           fi
 
+      - name: Test installer and CLI integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n install-singbox.sh
+          bash tests/menu.sh
+          bash tests/update-binary.sh
+          bash tests/installer.sh
+          bash tests/rule-set-http-client.sh
+
       - name: Run unit and E2E tests with race detector
         working-directory: singbox-plus
         shell: bash
@@ -194,6 +204,17 @@ jobs:
           test "$check_rc" -eq 3
           rm -rf "$tmp_data"
 
+      - name: Exercise Linux install, upgrade and runtime with pinned core
+        if: matrix.name == 'amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fsSL --max-time 120 -o core.tar.gz \
+            https://github.com/showcode1024/singbox-auto/releases/download/v1.14.11/sing-box-1.14.11-linux-amd64.tar.gz
+          echo 'b485c12009c880d8584198d9a3243c041ba089d402781a9656299de0b5afc6a4  core.tar.gz' | sha256sum -c -
+          tar -xzf core.tar.gz --strip-components=1 -C out sing-box-1.14.11-linux-amd64/sing-box
+          sudo bash tests/runtime-linux.sh out/singbox-plus out/sing-box
+
       - name: Package tar.gz archives
         shell: bash
         env:
@@ -224,6 +245,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -238,7 +262,8 @@ jobs:
           cd dist
           count="$(find . -maxdepth 1 -name '*.tar.gz' -type f | wc -l)"
           test "$count" -eq 4
-          sha256sum ./*.tar.gz > SHA256SUMS
+          cp ../install-singbox.sh .
+          sha256sum ./*.tar.gz install-singbox.sh > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish GitHub Release
@@ -257,4 +282,5 @@ jobs:
             - `center-panel`: optional web control plane with embedded static UI and pure-Go SQLite (`modernc.org/sqlite`)
           files: |
             dist/*.tar.gz
+            dist/install-singbox.sh
             dist/SHA256SUMS

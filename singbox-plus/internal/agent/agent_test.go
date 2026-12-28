@@ -134,6 +134,13 @@ func TestJoinHasNoNullFieldsAndAppliesUsers(t *testing.T) {
 			})
 		case "/api/agent/sync":
 			syncCalls++
+			var req model.SyncRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			if syncCalls == 2 && (req.AppliedRevision != 1 || req.ReportID != "" || req.Inbounds != nil) {
+				t.Errorf("invalid confirmation: %+v", req)
+			}
 			_ = json.NewEncoder(w).Encode(model.SyncResponse{
 				Protocol: model.ProtocolVersion,
 				NodeID:   nid,
@@ -175,7 +182,7 @@ func TestJoinHasNoNullFieldsAndAppliesUsers(t *testing.T) {
 	if strings.Contains(string(rawJoinBody), "previous_binding") || strings.Contains(string(rawJoinBody), ":null") {
 		t.Fatalf("join payload contained null or previous_binding: %s", rawJoinBody)
 	}
-	if res["node_id"] != nid || syncCalls != 1 {
+	if res["node_id"] != nid || syncCalls != 2 {
 		t.Fatalf("unexpected join result=%v syncCalls=%d", res, syncCalls)
 	}
 	st, _ := ReadJSONMap(statePath)

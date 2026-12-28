@@ -333,13 +333,15 @@ func (s *Store) Sync(req model.SyncRequest, token string) (model.SyncResponse, e
 	if err != nil {
 		return model.SyncResponse{}, err
 	}
-	if len(req.Inbounds) > 0 {
+	if req.Inbounds != nil {
 		ib, err := cleanInbounds(req.Inbounds)
 		if err != nil {
 			return model.SyncResponse{}, err
 		}
 		ibBytes, _ := json.Marshal(ib)
-		_, _ = tx.Exec("UPDATE nodes SET inbounds=? WHERE id=?", string(ibBytes), req.NodeID)
+		if _, err := tx.Exec("UPDATE nodes SET inbounds=? WHERE id=?", string(ibBytes), req.NodeID); err != nil {
+			return model.SyncResponse{}, err
+		}
 	}
 	if req.ReportID != "" && req.ReportID != lastReportID {
 		assigned := map[string]bool{}
@@ -368,6 +370,14 @@ func (s *Store) Sync(req model.SyncRequest, token string) (model.SyncResponse, e
 					 ON CONFLICT(date,node_id,user_id) DO UPDATE SET
 					 up=traffic_daily.up+excluded.up,down=traffic_daily.down+excluded.down`,
 					td.Date, req.NodeID, td.UserID, td.Up, td.Down,
+				); err != nil {
+					return model.SyncResponse{}, err
+				}
+				if _, err := tx.Exec(
+					`INSERT INTO traffic_total(node_id,user_id,up,down) VALUES(?,?,?,?)
+					 ON CONFLICT(node_id,user_id) DO UPDATE SET
+					 up=traffic_total.up+excluded.up,down=traffic_total.down+excluded.down`,
+					req.NodeID, td.UserID, td.Up, td.Down,
 				); err != nil {
 					return model.SyncResponse{}, err
 				}
@@ -400,7 +410,9 @@ func (s *Store) Sync(req model.SyncRequest, token string) (model.SyncResponse, e
 				}
 			}
 		}
-		_, _ = tx.Exec("UPDATE nodes SET last_report_id=? WHERE id=?", req.ReportID, req.NodeID)
+		if _, err := tx.Exec("UPDATE nodes SET last_report_id=? WHERE id=?", req.ReportID, req.NodeID); err != nil {
+			return model.SyncResponse{}, err
+		}
 	}
 
 	offset := s.tzOffset(tx)

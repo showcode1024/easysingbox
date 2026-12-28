@@ -214,12 +214,20 @@ func (s *Server) clientIP(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if addr, err := netip.ParseAddr(host); err == nil && addr.IsLoopback() {
-		if fwd := strings.TrimSpace(r.Header.Get("X-Real-IP")); fwd != "" {
-			if fAddr, err := netip.ParseAddr(fwd); err == nil {
-				return fAddr.String()
-			}
-		}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !addr.IsLoopback() {
+		return host
+	}
+	// Trust one local reverse proxy. Only the final hop appended by that
+	// proxy is authoritative, including when there are several header lines.
+	forwarded := r.Header.Values("X-Forwarded-For")
+	candidate := r.Header.Get("X-Real-IP")
+	if len(forwarded) > 0 {
+		last := forwarded[len(forwarded)-1]
+		candidate = last[strings.LastIndexByte(last, ',')+1:]
+	}
+	if ip, err := netip.ParseAddr(strings.TrimSpace(candidate)); err == nil && ip.Zone() == "" {
+		return ip.Unmap().String()
 	}
 	return host
 }

@@ -79,7 +79,7 @@ func (s *Store) Overview() (map[string]any, error) {
 		_ = s.DB.QueryRow(q, args...).Scan(&up, &down)
 		return map[string]int64{"up": up, "down": down, "total": up + down}
 	}
-	lifetime := sum("SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily")
+	lifetime := sum("SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_total")
 	daily := sum("SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily WHERE date=?", todayStr)
 	monthly := sum("SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily WHERE date>=? AND date<?", monthStart, monthEnd)
 
@@ -173,7 +173,7 @@ func (s *Store) ListUsers(selectedMonth string) (map[string]any, error) {
 	}
 	type pair struct{ up, down int64 }
 	totals := map[string]pair{}
-	tRows, err := s.DB.Query("SELECT user_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily GROUP BY user_id")
+	tRows, err := s.DB.Query("SELECT user_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_total GROUP BY user_id")
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +326,7 @@ func (s *Store) ListNodes() (map[string]any, error) {
 	}
 	type pair struct{ up, down int64 }
 	totals := map[string]pair{}
-	tRows, err := s.DB.Query("SELECT node_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily GROUP BY node_id")
+	tRows, err := s.DB.Query("SELECT node_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_total GROUP BY node_id")
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +397,7 @@ func (s *Store) Traffic(uid, nodeID string, days int, selectedMonth string) (map
 		where = " WHERE " + strings.Join(clauses, " AND ")
 	}
 	var lifeUp, lifeDown int64
-	_ = s.DB.QueryRow("SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily"+where, params...).Scan(&lifeUp, &lifeDown)
+	_ = s.DB.QueryRow("SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_total"+where, params...).Scan(&lifeUp, &lifeDown)
 
 	offset := s.tzOffset(s.DB)
 	today := nowDate(offset)
@@ -468,13 +468,13 @@ func (s *Store) Traffic(uid, nodeID string, days int, selectedMonth string) (map
 	if err := nRows.Close(); err != nil {
 		return nil, err
 	}
-	nodeQuery := "SELECT node_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic_daily"
+	nodeQuery := "SELECT node_id,COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM "
 	nodeParams := params
 	if period != nil {
-		nodeQuery += rangeWhere
+		nodeQuery += "traffic_daily" + rangeWhere
 		nodeParams = rangeParams
 	} else {
-		nodeQuery += where
+		nodeQuery += "traffic_total" + where
 	}
 	nodeQuery += " GROUP BY node_id"
 	type nodeEntry struct {

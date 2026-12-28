@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/logrot"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
 )
 
@@ -20,8 +21,8 @@ const (
 	MaxConnEntries = 500
 	// MaxReadBytes caps each incremental read chunk.
 	MaxReadBytes = 1024 * 1024
-	// MaxReadPasses caps how many chunks a single Scan call processes.
-	MaxReadPasses = 4
+	// MaxReadPasses allows a final partial chunk after 4 MiB of complete lines.
+	MaxReadPasses = 5
 	// MaxDomainKeys caps distinct daily user|domain keys retained per Scan.
 	MaxDomainKeys = 5000
 	// MaxSourceKeys caps distinct daily user|source_ip keys retained per Scan.
@@ -63,43 +64,69 @@ func (a *Aggregator) Scan(logPath, date string, knownUserIDs map[string]bool) (m
 		return domains, sources
 	}
 
-	st, err := fsutil.StatPath(logPath)
-	if err != nil {
-		return domains, sources
-	}
-
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
-	if !a.initialized {
-		a.initialized = true
-		a.ino = st.Ino
-		a.offset = st.Size
-		return domains, sources
-	}
-
-	if st.Ino != a.ino || st.Size < a.offset {
-		a.ino = st.Ino
-		a.offset = 0
-		a.connIP = make(map[string]string)
-		a.connOrder = nil
-	}
-	if st.Size == a.offset {
-		return domains, sources
-	}
-
-	f, err := os.Open(logPath)
+	active, err := os.Open(logPath)
 	if err != nil {
 		return domains, sources
 	}
-	defer f.Close()
-
-	for pass := 0; pass < MaxReadPasses; pass++ {
-		if _, err := f.Seek(a.offset, io.SeekStart); err != nil {
-			break
+	defer active.Close()
+	st, err := fsutil.StatFile(active)
+	if err != nil || !st.IsReg {
+		return domains, sources
+	}
+	if !a.initialized {
+		a.initialized = true
+		a.ino, a.offset = st.Ino, st.Size
+		return domains, sources
+	}
+	scan := func(f *os.File, size int64) {
+		a.readLines(f, size, func(line string) { a.processLine(line, date, knownUserIDs, domains, sources) })
+	}
+	if st.Ino != a.ino {
+		// Only resume from a known inode. Older segments may predate this process.
+		files, _ := logrot.RotatedFiles(logPath)
+		if len(files) > logrot.DefaultKeep {
+			files = files[len(files)-logrot.DefaultKeep:]
 		}
-		buf := make([]byte, MaxReadBytes)
-		n, readErr := f.Read(buf)
+		found := false
+		for _, path := range files {
+			f, err := os.Open(path)
+			if err != nil {
+				continue
+			}
+			part, err := fsutil.StatFile(f)
+			if err == nil && part.IsReg && part.Ino != st.Ino && (found || part.Ino == a.ino) {
+				found = true
+				scan(f, part.Size)
+				a.offset = 0
+			}
+			f.Close()
+		}
+		a.ino, a.offset = st.Ino, 0
+		if !found {
+			a.resetConnections()
+		}
+	} else if st.Size < a.offset {
+		a.offset = 0
+		a.resetConnections()
+	}
+	scan(active, st.Size)
+	return domains, sources
+}
+
+func (a *Aggregator) resetConnections() {
+	a.connIP = make(map[string]string)
+	a.connOrder = nil
+}
+
+func (a *Aggregator) readLines(f *os.File, size int64, process func(string)) {
+	if a.offset >= size {
+		return
+	}
+	buf := make([]byte, MaxReadBytes)
+	for pass := 0; pass < MaxReadPasses; pass++ {
+		n, readErr := f.ReadAt(buf[:min(size-a.offset, int64(len(buf)))], a.offset)
 		if n <= 0 {
 			break
 		}
@@ -116,13 +143,12 @@ func (a *Aggregator) Scan(logPath, date string, knownUserIDs map[string]bool) (m
 		complete := chunk[:lastNL+1]
 		a.offset += int64(len(complete))
 		for _, rawLine := range bytes.Split(complete[:len(complete)-1], []byte{'\n'}) {
-			a.processLine(string(rawLine), date, knownUserIDs, domains, sources)
+			process(string(rawLine))
 		}
-		if readErr == io.EOF || a.offset >= st.Size {
+		if readErr == io.EOF || a.offset >= size {
 			break
 		}
 	}
-	return domains, sources
 }
 
 func (a *Aggregator) processLine(raw, date string, knownUserIDs map[string]bool, domains, sources map[string]int) {

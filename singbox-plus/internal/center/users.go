@@ -54,77 +54,32 @@ func (s *Store) quotaValues(q querier, offset int, onlyUID string) (map[string]q
 	monthEndStr := nextMonth.Format("2006-01-02")
 	resetTS := nextMonth.Unix()
 
-	query := "SELECT id,quota_bytes,quota_period FROM users"
-	var args []any
+	query := `SELECT u.id,u.quota_bytes,u.quota_period,
+      CASE WHEN u.quota_period='total' THEN COALESCE(t.up,0) ELSE COALESCE(m.up,0) END,
+      CASE WHEN u.quota_period='total' THEN COALESCE(t.down,0) ELSE COALESCE(m.down,0) END
+      FROM users u
+      LEFT JOIN (SELECT user_id,SUM(up) up,SUM(down) down FROM traffic_total GROUP BY user_id) t ON t.user_id=u.id
+      LEFT JOIN (SELECT user_id,SUM(up) up,SUM(down) down FROM traffic_daily WHERE date>=? AND date<? GROUP BY user_id) m ON m.user_id=u.id`
+	args := []any{monthStartStr, monthEndStr}
 	if onlyUID != "" {
-		query += " WHERE id=?"
+		query += " WHERE u.id=?"
 		args = append(args, onlyUID)
 	}
 	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	res := make(map[string]quotaInfo)
 	for rows.Next() {
-		var id, period string
-		var qb int64
-		if err := rows.Scan(&id, &qb, &period); err != nil {
-			_ = rows.Close()
+		var id string
+		var qi quotaInfo
+		if err := rows.Scan(&id, &qi.QuotaBytes, &qi.QuotaPeriod, &qi.QuotaUp, &qi.QuotaDown); err != nil {
 			return nil, err
 		}
-		var reset int64
-		if period == "monthly" {
-			reset = resetTS
+		if qi.QuotaPeriod == "monthly" {
+			qi.QuotaReset = resetTS
 		}
-		res[id] = quotaInfo{QuotaBytes: qb, QuotaPeriod: period, QuotaReset: reset}
-	}
-	_ = rows.Close()
-
-	// Total-period users
-	tQuery := "SELECT t.user_id,COALESCE(SUM(t.up),0),COALESCE(SUM(t.down),0) FROM traffic_daily t JOIN users u ON u.id=t.user_id WHERE u.quota_period='total'"
-	if onlyUID != "" {
-		tQuery += " AND t.user_id=?"
-	}
-	tQuery += " GROUP BY t.user_id"
-	if tRows, err := q.Query(tQuery, args...); err == nil {
-		for tRows.Next() {
-			var uid string
-			var up, down int64
-			if tRows.Scan(&uid, &up, &down) == nil {
-				if qi, ok := res[uid]; ok {
-					qi.QuotaUp += up
-					qi.QuotaDown += down
-					res[uid] = qi
-				}
-			}
-		}
-		_ = tRows.Close()
-	}
-
-	// Monthly-period users
-	mArgs := []any{monthStartStr, monthEndStr}
-	mQuery := "SELECT t.user_id,COALESCE(SUM(t.up),0),COALESCE(SUM(t.down),0) FROM traffic_daily t JOIN users u ON u.id=t.user_id WHERE u.quota_period='monthly' AND t.date>=? AND t.date<?"
-	if onlyUID != "" {
-		mQuery += " AND t.user_id=?"
-		mArgs = append(mArgs, onlyUID)
-	}
-	mQuery += " GROUP BY t.user_id"
-	if mRows, err := q.Query(mQuery, mArgs...); err == nil {
-		for mRows.Next() {
-			var uid string
-			var up, down int64
-			if mRows.Scan(&uid, &up, &down) == nil {
-				if qi, ok := res[uid]; ok {
-					qi.QuotaUp += up
-					qi.QuotaDown += down
-					res[uid] = qi
-				}
-			}
-		}
-		_ = mRows.Close()
-	}
-
-	for id, qi := range res {
 		qi.QuotaUsed = qi.QuotaUp + qi.QuotaDown
 		qi.QuotaBlocked = qi.QuotaBytes > 0 && qi.QuotaUsed >= qi.QuotaBytes
 		if qi.QuotaBytes > 0 {
@@ -136,7 +91,7 @@ func (s *Store) quotaValues(q querier, offset int, onlyUID string) (map[string]q
 		}
 		res[id] = qi
 	}
-	return res, nil
+	return res, rows.Err()
 }
 
 func (s *Store) desiredUsers(q querier, nodeID string, offset int) ([]model.ManagedUser, string, error) {
@@ -164,8 +119,54 @@ func (s *Store) desiredUsers(q querier, nodeID string, offset int) ([]model.Mana
 		}
 		users = append(users, u)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
 	b, _ := json.Marshal(users)
 	return users, sha256Hex(string(b)), nil
+}
+
+func assignedNodes(tx *sql.Tx, uid string) (map[string]bool, error) {
+	ids := map[string]bool{}
+	if uid == "" {
+		return ids, nil
+	}
+	rows, err := tx.Query("SELECT a.node_id FROM assignments a JOIN nodes n ON n.id=a.node_id WHERE a.user_id=? AND n.status='active'", uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
+}
+
+// Recompute only affected nodes in the same transaction as the user edit.
+// Sync still handles time-based changes such as monthly quota resets.
+func (s *Store) refreshRevisions(tx *sql.Tx, ids map[string]bool) (bool, error) {
+	offset := s.tzOffset(tx)
+	pending := false
+	for id := range ids {
+		_, hash, err := s.desiredUsers(tx, id, offset)
+		if err != nil {
+			return false, err
+		}
+		result, err := tx.Exec("UPDATE nodes SET desired_hash=?,revision=revision+1 WHERE id=? AND desired_hash<>?", hash, id, hash)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		pending = pending || n > 0
+	}
+	return pending, nil
 }
 
 // SaveUser creates or updates a user and enforces global credential uniqueness across schema.Protocols.
@@ -276,18 +277,9 @@ func (s *Store) SaveUser(data map[string]any, actor, uid string) (map[string]any
 		return nil, apiErr(400, "额度周期必须为 monthly 或 total")
 	}
 
-	before := map[string]bool{}
-	if uid != "" {
-		bRows, err := tx.Query("SELECT a.node_id FROM assignments a JOIN nodes n ON n.id=a.node_id WHERE a.user_id=? AND n.status='active'", uid)
-		if err == nil {
-			for bRows.Next() {
-				var nid string
-				if bRows.Scan(&nid) == nil {
-					before[nid] = true
-				}
-			}
-			_ = bRows.Close()
-		}
+	before, err := assignedNodes(tx, uid)
+	if err != nil {
+		return nil, err
 	}
 	nodeIDs := make([]string, 0, len(before))
 	if rawIDs, has := data["node_ids"]; has {
@@ -348,11 +340,21 @@ func (s *Store) SaveUser(data map[string]any, actor, uid string) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	_, _ = tx.Exec("DELETE FROM assignments WHERE user_id=? AND node_id IN (SELECT id FROM nodes WHERE status='active')", uid)
-	for _, nid := range nodeIDs {
-		_, _ = tx.Exec("INSERT OR IGNORE INTO assignments(user_id,node_id) VALUES(?,?)", uid, nid)
-	}
+	pending := false
 	if changed {
+		if _, err = tx.Exec("DELETE FROM assignments WHERE user_id=? AND node_id IN (SELECT id FROM nodes WHERE status='active')", uid); err != nil {
+			return nil, err
+		}
+		for _, nid := range nodeIDs {
+			if _, err = tx.Exec("INSERT INTO assignments(user_id,node_id) VALUES(?,?)", uid, nid); err != nil {
+				return nil, err
+			}
+			before[nid] = true
+		}
+		pending, err = s.refreshRevisions(tx, before)
+		if err != nil {
+			return nil, err
+		}
 		act := "user.create"
 		if old != nil {
 			act = "user.update"
@@ -366,10 +368,10 @@ func (s *Store) SaveUser(data map[string]any, actor, uid string) (map[string]any
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": uid, "ok": true, "changed": changed, "requires_sync": changed && (len(before) > 0 || len(nodeIDs) > 0)}, nil
+	return map[string]any{"id": uid, "ok": true, "changed": changed, "requires_sync": pending}, nil
 }
 
-// DeleteUser removes a user (FK ON DELETE CASCADE clears assignments, traffic_daily, activity_daily).
+// DeleteUser removes a user (FK ON DELETE CASCADE clears assignments, traffic and activity).
 func (s *Store) DeleteUser(uid, actor string) error {
 	if !schema.UserIDRe.MatchString(uid) {
 		return apiErr(400, "用户 ID 不合法")
@@ -386,7 +388,16 @@ func (s *Store) DeleteUser(uid, actor string) error {
 		}
 		return err
 	}
-	_, _ = tx.Exec("DELETE FROM users WHERE id=?", uid)
+	ids, err := assignedNodes(tx, uid)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM users WHERE id=?", uid); err != nil {
+		return err
+	}
+	if _, err = s.refreshRevisions(tx, ids); err != nil {
+		return err
+	}
 	auditLog(tx, actor, "user.delete", name+"：永久删除用户、授权、流量和订阅")
 	return tx.Commit()
 }

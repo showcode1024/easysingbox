@@ -22,7 +22,7 @@ import (
 
 const (
 	// Version is overridden at build time via -ldflags "-X ...".
-	Version = "2026.12.28.2"
+	Version = "2026.12.29.1"
 
 	TrafficRetentionDays        = 180
 	DefaultActivityRetentionDay = 30
@@ -111,6 +111,20 @@ CREATE TABLE IF NOT EXISTS traffic_daily(
 CREATE INDEX IF NOT EXISTS traffic_daily_user_date ON traffic_daily(user_id, date);
 CREATE INDEX IF NOT EXISTS traffic_daily_date ON traffic_daily(date);
 
+-- Kept independently of the daily retention window. Bootstrap once from
+-- surviving v2 history before any maintenance or new reports can run.
+CREATE TABLE IF NOT EXISTS traffic_total(
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    up INTEGER NOT NULL,
+    down INTEGER NOT NULL,
+    PRIMARY KEY(node_id, user_id)
+);
+INSERT INTO traffic_total(node_id,user_id,up,down)
+SELECT node_id,user_id,SUM(up),SUM(down) FROM traffic_daily
+WHERE NOT EXISTS (SELECT 1 FROM traffic_total)
+GROUP BY node_id,user_id;
+
 CREATE TABLE IF NOT EXISTS activity_daily(
     date TEXT NOT NULL,
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -165,7 +179,7 @@ type Store struct {
 	lastMaint time.Time
 }
 
-// OpenStore initializes the SQLite database directory and 9-table schema.
+// OpenStore initializes the SQLite database directory and schema.
 func OpenStore(dir string) (*Store, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {

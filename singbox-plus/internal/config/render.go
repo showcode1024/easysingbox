@@ -78,8 +78,9 @@ func inbound(s, n object, users []object, p Paths) (object, error) {
 		if len(users) == 0 {
 			return nil, nil
 		}
-		if str(s, "ss2022_pass") == "" {
-			return nil, fmt.Errorf("缺少 SS-2022 服务端密钥")
+		serverKey := schema.NodeServerKey(s, n)
+		if !schema.IsValidSS2022Pass(serverKey) {
+			return nil, fmt.Errorf("SS-2022 服务端密钥无效")
 		}
 		auth := make([]object, 0, len(users))
 		seenKeys := map[string]bool{}
@@ -96,7 +97,7 @@ func inbound(s, n object, users []object, p Paths) (object, error) {
 		}
 		in["type"] = "shadowsocks"
 		in["method"] = method
-		in["password"] = s["ss2022_pass"]
+		in["password"] = serverKey
 		in["users"] = auth
 	case "snell":
 		if len(users) == 0 {
@@ -137,16 +138,17 @@ func inbound(s, n object, users []object, p Paths) (object, error) {
 			auth = append(auth, entry)
 		}
 		in["users"] = auth
+		sni := schema.NodeSNI(s, n)
 		if kind == "vless" {
-			in["tls"] = object{"enabled": true, "server_name": s["reality_sni"], "reality": object{
-				"enabled": true, "handshake": object{"server": s["reality_sni"], "server_port": 443},
+			in["tls"] = object{"enabled": true, "server_name": sni, "reality": object{
+				"enabled": true, "handshake": object{"server": sni, "server_port": 443},
 				"private_key": s["private_key"], "short_id": []any{s["short_id"]}}}
 		} else {
 			in["congestion_control"] = "bbr"
 			in["auth_timeout"] = "3s"
 			in["zero_rtt_handshake"] = false
 			in["heartbeat"] = "10s"
-			in["tls"] = object{"enabled": true, "server_name": s["tuic_sni"], "alpn": []string{"h3"}, "certificate_path": p.Cert, "key_path": p.Key}
+			in["tls"] = object{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "certificate_path": p.Cert, "key_path": p.Key}
 		}
 	default:
 		return nil, fmt.Errorf("未知入口协议 %q", kind)

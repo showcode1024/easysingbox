@@ -70,6 +70,7 @@ Commands:
   failover [opts] | <config> <status>     Run primary/backup landing failover monitor
   config [normalize|render|info|yaml|write|apply|recover|restart]  Render or apply local state
   state <subcommand> [flags]              Manage sb.json (init/validate/list/CRUD/set-ip)
+  state node-add-batch type=port ...      Add direct nodes and apply once
   agent [opts] <subcommand> [sub-flags]   Run or manage the HTTPS center node agent
 
 Run "singbox-plus <command> -h" for command-specific options.

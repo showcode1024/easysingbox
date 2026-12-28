@@ -257,13 +257,20 @@ func (w *Writer) rotate() error {
 	return w.openActive()
 }
 
-func (w *Writer) prune() error {
-	entries, err := os.ReadDir(w.dir)
+// RotatedFiles lists immutable segments in writer order, oldest first.
+func RotatedFiles(active string) ([]string, error) {
+	dir, name := filepath.Split(active)
+	if dir == "" {
+		dir = "."
+	}
+	ext := filepath.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("read log dir for prune: %w", err)
+		return nil, fmt.Errorf("read log dir: %w", err)
 	}
 
-	pat := regexp.MustCompile(`^` + regexp.QuoteMeta(w.base) + `\.(\d{8}-\d{6})-(\d+)` + regexp.QuoteMeta(w.ext) + `$`)
+	pat := regexp.MustCompile(`^` + regexp.QuoteMeta(base) + `\.(\d{8}-\d{6})-(\d+)` + regexp.QuoteMeta(ext) + `$`)
 	type rotatedEntry struct {
 		name string
 		ts   string
@@ -271,11 +278,11 @@ func (w *Writer) prune() error {
 	}
 	var rotated []rotatedEntry
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if !entry.Type().IsRegular() {
 			continue
 		}
 		ename := entry.Name()
-		if ename == w.name {
+		if ename == name {
 			continue
 		}
 		m := pat.FindStringSubmatch(ename)
@@ -288,19 +295,28 @@ func (w *Writer) prune() error {
 		}
 		rotated = append(rotated, rotatedEntry{name: ename, ts: m[1], seq: seq})
 	}
-	if len(rotated) <= w.keep {
-		return nil
-	}
 	sort.Slice(rotated, func(i, j int) bool {
 		if rotated[i].ts != rotated[j].ts {
 			return rotated[i].ts < rotated[j].ts
 		}
 		return rotated[i].seq < rotated[j].seq
 	})
-	toDelete := rotated[:len(rotated)-w.keep]
+	paths := make([]string, len(rotated))
+	for i, item := range rotated {
+		paths[i] = filepath.Join(dir, item.name)
+	}
+	return paths, nil
+}
+
+func (w *Writer) prune() error {
+	paths, err := RotatedFiles(w.activePath())
+	if err != nil || len(paths) <= w.keep {
+		return err
+	}
+	toDelete := paths[:len(paths)-w.keep]
 	for _, item := range toDelete {
-		if err := os.Remove(filepath.Join(w.dir, item.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove rotated log %s: %w", item.name, err)
+		if err := os.Remove(item); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove rotated log %s: %w", item, err)
 		}
 	}
 	return nil

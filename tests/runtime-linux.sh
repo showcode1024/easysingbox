@@ -20,6 +20,28 @@ cp "$plus" "$root/usr/local/libexec/singbox-plus"
 cp "$core" "$root/usr/local/bin/sing-box"
 state="$root/etc/sing-box/sb.json"
 conf="$root/etc/sing-box/config.json"
+# Use real release binaries. Only external discovery and service management
+# are simulated; all configuration, recovery, restarts and stats are real.
+(
+  SOURCE_ONLY=1
+  source ./install-singbox.sh install -y vless=41454 tuic=41454 ss2022=41455 snell=41456
+  SERVICE_MANAGER=test
+  detect_public_ip(){ echo 203.0.113.1; }
+  detect_location(){ echo 'JP|JP|Tokyo'; }
+  install_github_release(){ die "unexpected download"; }
+  install_wizard
+  test -x "$PANEL_FILE"
+  jq -e '.nodes | length == 4' "$STATE_FILE" >/dev/null
+  domain_list_add blocked_domains block <<<'example.org,*.example.net'
+  jq -e '.blocked_domains | sort == ["example.net","example.org"]' "$STATE_FILE" >/dev/null
+  "$core" check -c "$CONFIG_FILE"
+  original="$(sha256sum "$STATE_FILE")"
+  SINGBOX_PLUS_VERSION="$(singbox_plus_current_version)"
+  test -n "$SINGBOX_PLUS_VERSION"
+  upgrade_action
+  test "$original" = "$(sha256sum "$STATE_FILE")"
+)
+
 jq 'del(.routing_rule_sets,.nodes[].block_cn,.nodes[].backup_landing_id) | .nodes[].outbound_type="direct"' tests/fixtures/runtime.json > "$state"
 "$plus" config apply
 pid="$(cat "$root/run/sing-box.pid")"

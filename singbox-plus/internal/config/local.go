@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"time"
@@ -56,7 +55,7 @@ func ApplyLocal(ctx context.Context, candidate string, force bool, action string
 
 	statePath := paths.StateFile()
 	m := NewManager(statePath, sampleFn, func(e error) {
-		_, _ = fmt.Fprintf(io.Discard, "%v\n", e)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", e)
 	})
 	pending := m.Paths.RecoveryPending()
 	if err = m.Recover(ctx); err != nil || action == "recover" {

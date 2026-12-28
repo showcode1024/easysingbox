@@ -2349,7 +2349,8 @@ dialog.large { width: min(800px, calc(100% - 32px)); }
 .activity-chart {margin-bottom:16px}
 .activity-chart .card-head {display:flex;justify-content:space-between}
 .activity-bars {display:flex;gap:3px;height:110px;align-items:stretch;padding-top:8px}
-.activity-bar {flex:1;display:flex;align-items:end;background:#f6f9fe;border-radius:4px;min-width:2px}
+.activity-bar {flex:1;display:flex;align-items:end;background:#f6f9fe;border-radius:4px;min-width:0}
+.activity-bars:has(.activity-bar:nth-child(31)) {gap:1px}
 .activity-bar svg {display:block;width:100%;height:100%}
 .activity-metrics .metric-value.red {color:#b45260}
 .activity-chart-axis {display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:8px}

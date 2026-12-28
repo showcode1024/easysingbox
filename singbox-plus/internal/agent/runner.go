@@ -121,7 +121,13 @@ func forwardSocket(ctx context.Context, sockPath string, req socketRequest) (boo
 		return false, nil, nil
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	// A local config writer may hold the config lock while the daemon is
+	// waiting for it. Respect the shorter pre-restart sampling deadline.
+	deadline := time.Now().Add(30 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = conn.SetDeadline(deadline)
 	data, err := json.Marshal(req)
 	if err != nil {
 		return true, nil, err
@@ -519,6 +525,9 @@ func (r *runner) handleDaemonCmd(ctx context.Context, req socketRequest) (map[st
 	switch req.Cmd {
 	case "sample-once":
 		r.sampleAndScan(ctx)
+		if r.lastErrFromSample {
+			return nil, errors.New(r.state.LastError), false
+		}
 		return map[string]any{"ok": true, "last_sample_at": r.state.LastSampleAt}, nil, false
 	case "sync-once":
 		r.sampleAndScan(ctx)
@@ -754,6 +763,22 @@ func (r *runner) syncOnce(ctx context.Context) error {
 		if err := r.saveState(); err != nil {
 			return err
 		}
+		// Confirm once, outside the config lock, without replaying any report.
+		// A newer revision or a missed acknowledgement waits for the next tick.
+		_, probeErr := r.opts.Probe(r.statePath, true)
+		ack, err := r.client.Sync(ctx, r.cfg.NodeToken, model.SyncRequest{
+			Protocol: model.ProtocolVersion, NodeID: r.cfg.NodeID, AgentVersion: r.opts.Version,
+			AppliedRevision: resp.Revision, ServiceRunning: probeErr == nil,
+		})
+		if errors.Is(err, ErrUnauthorized) {
+			return ErrUnauthorized
+		}
+		if err != nil {
+			r.redactor.Log(r.opts.Stderr, "revision acknowledgement failed: "+err.Error())
+		} else if ack.Revision != resp.Revision {
+			r.state.TargetRevision = ack.Revision
+			return r.saveState()
+		}
 	}
 	return nil
 }
@@ -816,12 +841,12 @@ func (r *runner) detachLocal(ctx context.Context) error {
 	}
 	defer unlock()
 
+	mgr := r.manager()
+	if err := mgr.Recover(ctx); err != nil {
+		return err
+	}
 	st, err := ReadJSONMap(r.statePath)
 	if err == nil && st["management"] != nil {
-		mgr := r.manager()
-		if rErr := mgr.Recover(ctx); rErr != nil {
-			return rErr
-		}
 		st["users"] = inventory.Enabled(st)
 		delete(st, "management")
 		if dErr := mgr.Detach(ctx, st); dErr != nil {
