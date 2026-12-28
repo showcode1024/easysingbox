@@ -323,3 +323,23 @@ func TestHelperProcessLogrot(t *testing.T) {
 	code, _ := strconv.Atoi(os.Getenv("GO_LOGROT_EXIT_CODE"))
 	os.Exit(code)
 }
+
+func TestLogReopensAfterWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	w, err := NewWriter(Options{Dir: dir, Name: "sing-box.log", MaxBytes: 4096, Keep: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	_ = w.file.Close()
+	if err = w.CopyLines(strings.NewReader("lost\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.CopyLines(strings.NewReader("resumed\n")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(w.activePath())
+	if err != nil || string(data) != "resumed\n" {
+		t.Fatal(err, string(data))
+	}
+}

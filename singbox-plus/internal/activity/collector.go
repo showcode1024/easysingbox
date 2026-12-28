@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/store"
 )
 
@@ -49,6 +52,7 @@ type Poster interface {
 }
 
 type agentConfigSubset struct {
+	ActivityDBPath         string            `json:"activity_db_path"`
 	NodeID                 string            `json:"node_id"`
 	CenterURL              string            `json:"center_url"`
 	DBPath                 string            `json:"db_path"`
@@ -96,16 +100,17 @@ type idleStat struct {
 
 type segment struct {
 	path      string
-	stat      fileStat
+	stat      fsutil.FileStat
 	isCurrent bool
 }
 
 // Collector reads immutable rotated log segments and the active sing-box.log
 // into a durable scoped ActivityStore and uploads batches to the center server.
 type Collector struct {
-	configPath string
-	store      *store.ActivityStore
-	nowFn      func() time.Time
+	aliasSource func() ([]store.AliasEntry, error)
+	configPath  string
+	store       *store.ActivityStore
+	nowFn       func() time.Time
 
 	mu            sync.Mutex
 	collectedAt   int64
@@ -113,9 +118,10 @@ type Collector struct {
 	cursorLoaded  bool
 	lastIdle      idleStat
 	lastExpiryAt  time.Time
-	hasExpiryRun  bool
-	hasError      bool
-	cfgCacheKey   statCacheKey
+	hasExpiryRun    bool
+	hasError        bool
+	uploadErrActive bool
+	cfgCacheKey     statCacheKey
 	cfgCacheVal   agentConfigSubset
 	coreCachePath string
 	coreCacheKey  statCacheKey
@@ -125,11 +131,7 @@ type Collector struct {
 }
 
 func systemPath(p string) string {
-	root := os.Getenv("YSQ_TEST_ROOT")
-	if root == "" {
-		return p
-	}
-	return filepath.Join(root, strings.TrimLeft(p, "/"))
+	return paths.Resolve(p)
 }
 
 // NewCollector creates a Collector bound to the agent configuration at configPath.
@@ -151,7 +153,10 @@ func NewCollector(configPath string) (*Collector, error) {
 	if err != nil {
 		return nil, err
 	}
-	actPath := store.ActivityBoltPath(resolvedLedger, scope)
+	actPath := cfg.ActivityDBPath
+	if actPath == "" {
+		actPath = store.ActivityBoltPath(resolvedLedger, scope)
+	}
 	actStore, err := store.OpenActivityStore(actPath)
 	if err != nil {
 		return nil, err
@@ -171,7 +176,7 @@ func (c *Collector) SetNow(fn func() time.Time) {
 }
 
 func fileCacheKey(path string) statCacheKey {
-	st, err := statPath(path)
+	st, err := fsutil.StatPath(path)
 	if err != nil {
 		return statCacheKey{}
 	}
@@ -185,7 +190,7 @@ func readLimitedJSON(path string, target any) (statCacheKey, error) {
 	}
 	defer f.Close()
 
-	st, err := statFile(f)
+	st, err := fsutil.StatFile(f)
 	if err != nil {
 		return statCacheKey{}, err
 	}
@@ -226,7 +231,7 @@ func (c *Collector) readConfig() (agentConfigSubset, error) {
 }
 
 func (c *Collector) checkCoreLogConfig(corePath, logPath string) error {
-	st, err := statPath(corePath)
+	st, err := fsutil.StatPath(corePath)
 	if err != nil || !st.IsReg {
 		c.mu.Lock()
 		c.coreCacheKey = statCacheKey{}
@@ -272,10 +277,34 @@ func (c *Collector) checkCoreLogConfig(corePath, logPath string) error {
 	return nil
 }
 
+func (c *Collector) SetAliasSource(f func() ([]store.AliasEntry, error)) {
+	c.mu.Lock()
+	c.aliasSource = f
+	c.aliasCacheVal = nil
+	c.mu.Unlock()
+}
+
 func (c *Collector) aliases(cfg agentConfigSubset) (map[string]string, error) {
+	c.mu.Lock()
+	src := c.aliasSource
+	c.mu.Unlock()
+	if src != nil {
+		list, err := src()
+		if err != nil {
+			return nil, err
+		}
+		result := make(map[string]string, len(list))
+		for _, a := range list {
+			result[a.StatsKey] = a.UserID
+		}
+		c.mu.Lock()
+		c.aliasCacheVal = result
+		c.mu.Unlock()
+		return result, nil
+	}
 	statePath := cfg.StatePath
 	if statePath == "" {
-		statePath = systemPath("/etc/sing-box/ysq-state.db")
+		statePath = systemPath("/etc/sing-box/state.db")
 	}
 	boltPath, err := store.ResolveBoltPath(cfg.DBPath)
 	if err != nil {
@@ -295,15 +324,6 @@ func (c *Collector) aliases(cfg agentConfigSubset) (map[string]string, error) {
 	c.mu.Unlock()
 
 	out := make(map[string]string)
-	ledger, err := store.OpenLedger(cfg.DBPath)
-	if err == nil {
-		if list, aErr := ledger.Aliases(); aErr == nil {
-			for _, a := range list {
-				out[a.StatsKey] = a.UserID
-			}
-		}
-	}
-
 	for name, uid := range cfg.RegistrationAliases {
 		if userIDRe.MatchString(uid) {
 			out[name] = uid
@@ -341,18 +361,15 @@ func (c *Collector) aliases(cfg agentConfigSubset) (map[string]string, error) {
 }
 
 func parseEndpoint(val string) (string, int) {
-	idx := strings.LastIndexByte(val, ':')
-	if idx < 0 {
-		return truncateRunes(val, 512), 0
+	host, portStr, err := net.SplitHostPort(val)
+	if err != nil {
+		return fsutil.TruncateRunes(strings.Trim(val, "[]"), 512), 0
 	}
-	hostPart := val[:idx]
-	portPart := val[idx+1:]
-	port, err := strconv.Atoi(portPart)
+	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 0 || port > 65535 {
-		return truncateRunes(val, 512), 0
+		return fsutil.TruncateRunes(val, 512), 0
 	}
-	hostPart = strings.Trim(hostPart, "[]")
-	return truncateRunes(hostPart, 512), port
+	return fsutil.TruncateRunes(host, 512), port
 }
 
 func parseLogTimestamp(line string, fallback int64) int64 {
@@ -381,30 +398,48 @@ func listSegments(logPath string) []segment {
 	base := filepath.Base(logPath)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	pat := regexp.MustCompile(`^` + regexp.QuoteMeta(stem) + `\.\d{8}-\d{6}-\d+` + regexp.QuoteMeta(ext) + `$`)
+	pat := regexp.MustCompile(`^` + regexp.QuoteMeta(stem) + `\.(\d{8}-\d{6})-(\d+)` + regexp.QuoteMeta(ext) + `$`)
 
+	type segName struct {
+		name string
+		ts   string
+		seq  int
+	}
 	entries, err := os.ReadDir(dir)
-	var names []string
+	var items []segName
 	if err == nil {
 		for _, e := range entries {
-			names = append(names, e.Name())
+			if e.Name() == base {
+				continue
+			}
+			m := pat.FindStringSubmatch(e.Name())
+			if m == nil {
+				continue
+			}
+			seq, convErr := strconv.Atoi(m[2])
+			if convErr != nil {
+				continue
+			}
+			items = append(items, segName{name: e.Name(), ts: m[1], seq: seq})
 		}
-		sort.Strings(names)
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].ts != items[j].ts {
+				return items[i].ts < items[j].ts
+			}
+			return items[i].seq < items[j].seq
+		})
 	}
 
 	var segs []segment
-	for _, name := range names {
-		if name == base || !pat.MatchString(name) {
-			continue
-		}
-		full := filepath.Join(dir, name)
-		st, err := statPath(full)
+	for _, item := range items {
+		full := filepath.Join(dir, item.name)
+		st, err := fsutil.StatPath(full)
 		if err != nil || !st.IsReg {
 			continue
 		}
 		segs = append(segs, segment{path: full, stat: st, isCurrent: false})
 	}
-	if curSt, err := statPath(logPath); err == nil && curSt.IsReg {
+	if curSt, err := fsutil.StatPath(logPath); err == nil && curSt.IsReg {
 		segs = append(segs, segment{path: logPath, stat: curSt, isCurrent: true})
 	}
 	return segs
@@ -518,7 +553,7 @@ func (c *Collector) CollectOnce() (bool, bool, error) {
 	if err != nil {
 		return false, false, err
 	}
-	if cfg.Detached || cfg.Detaching || cfg.Status != "active" {
+	if cfg.Detached || cfg.Detaching || (cfg.Status != "" && cfg.Status != "active") {
 		return false, false, nil
 	}
 
@@ -543,7 +578,7 @@ func (c *Collector) CollectOnce() (bool, bool, error) {
 	hasError := c.hasError
 	c.mu.Unlock()
 
-	preStat, preErr := statPath(logPath)
+	preStat, preErr := fsutil.StatPath(logPath)
 	if preErr != nil {
 		c.mu.Lock()
 		c.lastIdle = idleStat{}
@@ -637,7 +672,7 @@ func (c *Collector) CollectOnce() (bool, bool, error) {
 		}
 		return false, false, err
 	}
-	fdStat, err := statFile(f)
+	fdStat, err := fsutil.StatFile(f)
 	if err != nil {
 		_ = f.Close()
 		return false, false, err
@@ -731,9 +766,10 @@ func (c *Collector) CollectOnce() (bool, bool, error) {
 		}
 	}
 
-	nowMono := time.Now()
+	nowMono := c.nowFn()
 	c.mu.Lock()
 	runExpiry := !c.hasExpiryRun || nowMono.Sub(c.lastExpiryAt) >= 60*time.Second
+	keepUploadErr := c.uploadErrActive
 	c.mu.Unlock()
 
 	err = c.store.Update(func(tx *store.ActivityTx) error {
@@ -778,8 +814,10 @@ func (c *Collector) CollectOnce() (bool, bool, error) {
 		if err := tx.SetCollectedAt(ts); err != nil {
 			return err
 		}
-		if err := tx.SetError(""); err != nil {
-			return err
+		if !keepUploadErr {
+			if err := tx.SetError(""); err != nil {
+				return err
+			}
 		}
 		if runExpiry {
 			if err := tx.CleanupExpired(ts); err != nil {
@@ -803,7 +841,7 @@ func (c *Collector) CollectOnce() (bool, bool, error) {
 	if ts > c.collectedAt {
 		c.collectedAt = ts
 	}
-	c.hasError = false
+	c.hasError = keepUploadErr
 	if runExpiry {
 		c.lastExpiryAt = nowMono
 		c.hasExpiryRun = true
@@ -825,11 +863,12 @@ func (c *Collector) CollectOnce() (bool, bool, error) {
 	return hasMore, beforeCursor != newCursor, nil
 }
 
-// SetError records a collector error in the activity store and clears idle fast-path cache.
+// SetError records a collector or upload error in the activity store and clears idle fast-path cache.
 func (c *Collector) SetError(msg string) error {
 	err := c.store.SetError(msg)
 	c.mu.Lock()
-	c.hasError = true
+	c.hasError = msg != ""
+	c.uploadErrActive = msg != ""
 	c.lastIdle = idleStat{}
 	c.mu.Unlock()
 	return err
@@ -857,7 +896,7 @@ func (c *Collector) UploadOnce(ctx context.Context, poster Poster) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	if cfg.Detached || cfg.Detaching || cfg.Status != "active" {
+	if cfg.Detached || cfg.Detaching || (cfg.Status != "" && cfg.Status != "active") {
 		return 0, nil
 	}
 	events, ids, err := c.store.PeekBatch(UploadBatchSize)
@@ -878,6 +917,14 @@ func (c *Collector) UploadOnce(ctx context.Context, poster Poster) (int, error) 
 	if err != nil {
 		return 0, err
 	}
+	if proto, ok := resp["protocol"].(float64); ok && int(proto) != ProtocolVersion {
+		return 0, errors.New("unsupported center protocol version")
+	}
+	if proto, ok := resp["protocol"].(json.Number); ok {
+		if n, convErr := proto.Int64(); convErr != nil || int(n) != ProtocolVersion {
+			return 0, errors.New("unsupported center protocol version")
+		}
+	}
 	rawAck, ok := resp["ack"].([]any)
 	if !ok {
 		return 0, errors.New("invalid activity acknowledgement")
@@ -886,6 +933,7 @@ func (c *Collector) UploadOnce(ctx context.Context, poster Poster) (int, error) 
 	for _, id := range ids {
 		sentSet[id] = struct{}{}
 	}
+	seenAck := make(map[string]struct{}, len(rawAck))
 	acked := make([]string, 0, len(rawAck))
 	for _, item := range rawAck {
 		eid, isStr := item.(string)
@@ -895,6 +943,10 @@ func (c *Collector) UploadOnce(ctx context.Context, poster Poster) (int, error) 
 		if _, wasSent := sentSet[eid]; !wasSent {
 			return 0, errors.New("invalid activity acknowledgement")
 		}
+		if _, dup := seenAck[eid]; dup {
+			continue
+		}
+		seenAck[eid] = struct{}{}
 		acked = append(acked, eid)
 	}
 	if len(acked) > 0 {
@@ -902,13 +954,15 @@ func (c *Collector) UploadOnce(ctx context.Context, poster Poster) (int, error) 
 			return 0, err
 		}
 	}
+	c.mu.Lock()
+	clearErr := c.uploadErrActive
+	c.mu.Unlock()
+	if clearErr {
+		_ = c.SetError("")
+	}
 	return len(acked), nil
 }
 
 func truncateRunes(s string, limit int) string {
-	runes := []rune(s)
-	if len(runes) <= limit {
-		return s
-	}
-	return string(runes[:limit])
+	return fsutil.TruncateRunes(s, limit)
 }

@@ -1,6 +1,10 @@
 package agent
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
+)
 
 // AgentError is the base error for agent configuration, helper, and workflow failures.
 type AgentError struct {
@@ -16,17 +20,14 @@ type CollectorError struct {
 
 func (e *CollectorError) Error() string { return e.Msg }
 
-// LockBusy indicates another agent process holds the local file lock.
-type LockBusy struct {
-	Msg string
-}
-
-func (e *LockBusy) Error() string { return e.Msg }
+// LockBusy aliases fsutil.LockBusy so callers using agent.LockBusy remain compatible.
+type LockBusy = fsutil.LockBusy
 
 // TransportError indicates an HTTP/HTTPS communication error with an optional status code.
 type TransportError struct {
-	Status int
-	Msg    string
+	Status                       int
+	Code, NodeID, RegistrationID string
+	Msg                          string
 }
 
 func (e *TransportError) Error() string { return e.Msg }

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
+
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/agent"
@@ -46,6 +48,8 @@ func run(args []string) int {
 		return runParseLanding(args[1:])
 	case "failover":
 		return runFailover(args[1:])
+	case "config":
+		return runConfig(args[1:])
 	case "agent":
 		return runAgent(args[1:])
 	default:
@@ -64,7 +68,8 @@ Commands:
   stats [opts]                            Query sing-box V2Ray StatsService via plaintext h2c gRPC
   parse-landing [--json]                  Parse and validate landing share URI or JSON from stdin
   failover [opts] | <config> <status>     Run primary/backup landing failover monitor
-  agent [opts] <subcommand> [sub-flags]   Run or manage the YSQ HTTPS center node agent
+  config [normalize|render|info|yaml|apply|recover|restart]  Render or apply local state
+  agent [opts] <subcommand> [sub-flags]   Run or manage the HTTPS center node agent
 
 Run "singbox-plus <command> -h" for command-specific options.
 `)
@@ -236,6 +241,7 @@ Subcommands:
   sync-once                     Run one forced-package sync round
   sample-once                   Collect one traffic counter sample
   join --url <u..> --code <c..> Enroll node with center server
+  diagnose | reconnect | cancel | change-url --url URL --code CODE
   detach [--force]              Detach node from center server
 `)
 	}
@@ -262,15 +268,18 @@ Subcommands:
 	subFS.BoolVar(&allowLoopback, "allow-loopback-http", allowLoopback, "test-only: allow HTTP on loopback")
 	subFS.DurationVar(&timeout, "timeout", timeout, "optional overall timeout for one-shot commands")
 
-	var joinURL, joinCode, joinName, joinScript string
-	var detachForce bool
+	var joinURL, joinCode, joinName string
+	var detachForce, rebind, codeStdin bool
+	var choices string
 	switch subcmd {
-	case "run", "status", "sync-once", "sample-once":
-	case "join":
+	case "run", "status", "sync-once", "sample-once", "cancel", "diagnose", "reconnect":
+	case "join", "change-url":
+		subFS.StringVar(&choices, "choices", "", "JSON mapping of local names to center or rename:NAME")
+		subFS.BoolVar(&rebind, "rebind", false, "require verified same node")
 		subFS.StringVar(&joinURL, "url", "", "center HTTPS origin URL (required)")
-		subFS.StringVar(&joinCode, "code", "", "one-time join code (required)")
+		subFS.StringVar(&joinCode, "code", "", "one-time join code")
+		subFS.BoolVar(&codeStdin, "code-stdin", false, "read one-time join code from stdin (avoids argv exposure)")
 		subFS.StringVar(&joinName, "name", "", "optional node display/host name")
-		subFS.StringVar(&joinScript, "script", "", "optional installer script path")
 	case "detach":
 		subFS.BoolVar(&detachForce, "force", false, "force local detachment even if center cannot confirm")
 	default:
@@ -293,8 +302,20 @@ Subcommands:
 		fmt.Fprintln(os.Stderr, "--timeout cannot be negative")
 		return 2
 	}
-	if subcmd == "join" && (joinURL == "" || joinCode == "") {
-		fmt.Fprintln(os.Stderr, "agent join requires --url and --code")
+	if subcmd == "run" && timeout > 0 {
+		fmt.Fprintln(os.Stderr, "--timeout is not supported for agent run")
+		return 2
+	}
+	if codeStdin && (subcmd == "join" || subcmd == "change-url") {
+		rawCode, err := io.ReadAll(io.LimitReader(os.Stdin, 1024))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "failed to read join code from stdin")
+			return 2
+		}
+		joinCode = strings.TrimSpace(string(rawCode))
+	}
+	if (subcmd == "join" || subcmd == "change-url") && (joinURL == "" || joinCode == "") {
+		fmt.Fprintf(os.Stderr, "agent %s requires --url and --code (or --code-stdin)\n", subcmd)
 		return 2
 	}
 
@@ -317,60 +338,23 @@ Subcommands:
 
 	logErr := func(err error) int {
 		cfg, _ := agent.ReadJSONMap(cfgPath)
+		if cfg == nil {
+			cfg = map[string]any{}
+		}
+		if joinCode != "" {
+			cfg["registration_payload"] = map[string]any{"join_code": joinCode}
+		}
 		agent.Log(os.Stderr, err.Error(), cfg)
 		return 1
 	}
 
-	var result any
-	var err error
-
-	switch subcmd {
-	case "join":
-		result, err = agent.Join(baseCtx, cfgPath, joinURL, joinCode, joinName, joinScript, opts)
-	case "status":
-		if _, statErr := os.Stat(cfgPath); errors.Is(statErr, os.ErrNotExist) {
-			result = map[string]any{
-				"configured": false,
-				"status":     "standalone",
-				"version":    Version,
-			}
-		} else {
-			var ag *agent.Agent
-			ag, err = agent.New(cfgPath, opts)
-			if err == nil {
-				result, err = ag.Status()
-			}
-		}
-	case "run":
-		var ag *agent.Agent
-		ag, err = agent.New(cfgPath, opts)
-		if err != nil {
+	cmd := agent.Command{Action: subcmd, URL: joinURL, Code: joinCode, Name: joinName, Force: detachForce, Rebind: rebind}
+	if choices != "" {
+		if err := json.Unmarshal([]byte(choices), &cmd.Choices); err != nil {
 			return logErr(err)
-		}
-		if err := ag.Run(baseCtx); err != nil {
-			return logErr(err)
-		}
-		return 0
-	case "sample-once":
-		var ag *agent.Agent
-		ag, err = agent.New(cfgPath, opts)
-		if err == nil {
-			result, err = ag.SampleOnce(baseCtx, false)
-		}
-	case "sync-once":
-		var ag *agent.Agent
-		ag, err = agent.New(cfgPath, opts)
-		if err == nil {
-			result, err = ag.SyncOnce(baseCtx, true, true)
-		}
-	case "detach":
-		var ag *agent.Agent
-		ag, err = agent.New(cfgPath, opts)
-		if err == nil {
-			result, err = ag.Detach(baseCtx, detachForce)
 		}
 	}
-
+	result, err := agent.Execute(baseCtx, cfgPath, cmd, opts)
 	if err != nil {
 		return logErr(err)
 	}

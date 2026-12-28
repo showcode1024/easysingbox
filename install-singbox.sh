@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# YSQ_CUSTOM_MULTIUSER_STATS_41453=1
-# YSQ_CENTRAL_MANAGEMENT_V1=1
+# SINGBOX_CUSTOM_MULTIUSER_STATS_41453=1
+# SINGBOX_CENTRAL_MANAGEMENT_V1=1
 set -euo pipefail
 
 # ============================================================
-# ysq sing-box 一键安装 / 管理脚本
+# sing-box 一键安装 / 管理脚本
 # 支持：
 #   - VLESS Reality 直出 / 中转
 #   - TUIC v5 直出 / 中转
-#   - Shadowsocks 2022 (2022-blake3-aes-128-gcm) 直出 / 中转（单用户 myself，独立于中控，可选禁 CN 源 IP）
-#   - Snell v6 (mode=default) 直出 / 中转（单用户 myself，每节点独立 PSK，独立于中控）
+#   - Shadowsocks 2022 (2022-blake3-aes-128-gcm) 多用户直出 / 中转（统一用户体系，可选禁 CN 源 IP）
+#   - Snell v6 (mode=default) 多用户直出 / 中转（统一用户体系，每节点独立 PSK，每人独立 UserKey）
 #   - TCP / UDP 端口支持复用（同端口可分别运行 VLESS / Snell v6（TCP）与 TUIC（UDP）；SS-2022 同时监听 TCP+UDP，不可与同端口复用）
 #   - 独立落地节点池（支持 VLESS Reality / TUIC v5 / SOCKS5 / Shadowsocks，查看 / 添加 / 修改 / 删除，显示为“国家：ip”）
 #   - 命令行安装参数（vless=端口 tuic=端口 ss2022=端口 snell=端口 -y）：无参数只装 sing-box 不建节点；-y 静默使用预设密钥
-#   - 卸载可选「彻底删除」或「保留节点数据」；安装时发现有效的 ysq-state.db 会直接沿用，不覆盖
+#   - 卸载可选「彻底删除」或「保留节点数据」；安装时发现有效的 state.db 会直接沿用，不覆盖
 #   - 面板内一键「更新面板」（从 GitHub 下载新脚本，保留全部数据）
 #   - 面板随时添加 / 删除 / 修改节点端口及落地出口
 #   - 分流管理（域名 / Rule Set 直连与屏蔽）；中转节点支持主备落地自动切换和回切
@@ -30,8 +30,8 @@ set -euo pipefail
 # ============================================================
 
 VERSION="2026.12.28.1"
-INSTALLER_NAME="install-singbox-ysq.sh"
-DEFAULT_SCRIPT_URL="https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox-ysq.sh"
+INSTALLER_NAME="install-singbox.sh"
+DEFAULT_SCRIPT_URL="https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox.sh"
 
 # sing-box 内核与 singbox-plus 统一从自编译 Release 下载（支持 linux-amd64 / linux-arm64）
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
@@ -57,7 +57,7 @@ V2RAY_API_PORT=41453
 # 主备落地切换只通过本机鉴权 API 控制，不对公网开放。
 FAILOVER_API_PORT=41452
 # TEST_ROOT isolates helper tests; never repurpose HOME or system environment paths.
-TEST_ROOT="${TEST_ROOT:-${YSQ_TEST_ROOT:-}}"
+TEST_ROOT="${TEST_ROOT:-}"
 if [ -n "$TEST_ROOT" ]; then
   case "$TEST_ROOT" in
     /*) ;;
@@ -68,8 +68,6 @@ if [ -n "$TEST_ROOT" ]; then
     ""|*'/..'*|*[[:space:]]*) printf '%s\n' 'Unsafe TEST_ROOT.' >&2; exit 2 ;;
   esac
   export TEST_ROOT
-  # Keep YSQ_TEST_ROOT exported for compiled singbox-plus test compatibility.
-  export YSQ_TEST_ROOT="$TEST_ROOT"
 fi
 SINGBOX_PLUS_BIN="${TEST_ROOT}/usr/local/libexec/singbox-plus"
 
@@ -82,7 +80,9 @@ DEFAULT_PUBLIC_KEY="pyrWuKuPUx-bt6NOFvugQEszO8XR2qYeKZhVw_dysCM"
 DEFAULT_SHORT_ID="884158a048b01725"
 DEFAULT_TUIC_PASS="884158a048b01725"
 DEFAULT_SS2022_PASS="iE4r2V8mKp1sQ9xLw7tZnA=="
+DEFAULT_USER_SS2022_PASS="TKNvIY1ASXkj1+pGGEDCJg=="
 DEFAULT_SNELL_PSK="fe9b60649f5a77ef455895c205f5858d"
+DEFAULT_USER_SNELL_USERKEY="5e5f889d423e4eb4507717a5e0d4face"
 
 DEFAULT_SNI="www.python.org"
 REALITY_SNI="$DEFAULT_SNI"
@@ -90,7 +90,7 @@ TUIC_SNI="$DEFAULT_SNI"
 
 CONFIG_DIR="${TEST_ROOT}/etc/sing-box"
 CONFIG_FILE="${TEST_ROOT}/etc/sing-box/config.json"
-STATE_FILE="${TEST_ROOT}/etc/sing-box/ysq-state.db"
+STATE_FILE="${TEST_ROOT}/etc/sing-box/state.db"
 CERT_DIR="${TEST_ROOT}/etc/sing-box/cert"
 CERT_FILE="${TEST_ROOT}/etc/sing-box/cert/tuic.crt"
 KEY_FILE="${TEST_ROOT}/etc/sing-box/cert/tuic.key"
@@ -98,26 +98,26 @@ CERT_SNI_FILE="${TEST_ROOT}/etc/sing-box/cert/tuic.sni"
 LOG_FILE="${TEST_ROOT}/var/log/sing-box/sing-box.log"
 INFO_FILE="${TEST_ROOT}/root/singbox-node-info.txt"
 YAML_FILE="${TEST_ROOT}/root/singbox-nodes.yaml"
-PANEL_FILE="${TEST_ROOT}/usr/local/bin/ysq"
-INSTALLER_FILE="${TEST_ROOT}/root/install-singbox-ysq.sh"
+PANEL_FILE="${TEST_ROOT}/usr/local/bin/sb"
+INSTALLER_FILE="${TEST_ROOT}/root/install-singbox.sh"
 
 # Agent paths are separate from sing-box-owned directories and survive data-preserving uninstall.
-AGENT_CONFIG_FILE="${TEST_ROOT}/etc/ysq-agent/config.json"
-AGENT_DATA_DIR="${TEST_ROOT}/var/lib/ysq-agent"
-AGENT_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/ysq-agent.service"
-AGENT_OPENRC_FILE="${TEST_ROOT}/etc/init.d/ysq-agent"
-AGENT_PID_FILE="${TEST_ROOT}/run/ysq-agent.pid"
-CONFIG_LOCK_FILE="${TEST_ROOT}/run/ysq-config.lock"
+AGENT_CONFIG_FILE="${TEST_ROOT}/etc/singbox-agent/config.json"
+AGENT_DATA_DIR="${TEST_ROOT}/var/lib/singbox-agent"
+AGENT_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/singbox-agent.service"
+AGENT_OPENRC_FILE="${TEST_ROOT}/etc/init.d/singbox-agent"
+AGENT_PID_FILE="${TEST_ROOT}/run/singbox-agent.pid"
+CONFIG_LOCK_FILE="${TEST_ROOT}/run/singbox-config.lock"
 CORE_DATA_DIR="${TEST_ROOT}/var/lib/sing-box"
 CORE_LOG_DIR="${TEST_ROOT}/var/log/sing-box"
 CORE_PID_FILE="${TEST_ROOT}/run/sing-box.pid"
 CORE_BIN_FILE="${TEST_ROOT}/usr/local/bin/sing-box"
 CORE_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/sing-box.service"
 CORE_OPENRC_FILE="${TEST_ROOT}/etc/init.d/sing-box"
-FAILOVER_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/ysq-failover.service"
-FAILOVER_OPENRC_FILE="${TEST_ROOT}/etc/init.d/ysq-failover"
-FAILOVER_PID_FILE="${TEST_ROOT}/run/ysq-failover.pid"
-FAILOVER_STATUS_FILE="${TEST_ROOT}/var/lib/ysq-failover/status.json"
+FAILOVER_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/singbox-failover.service"
+FAILOVER_OPENRC_FILE="${TEST_ROOT}/etc/init.d/singbox-failover"
+FAILOVER_PID_FILE="${TEST_ROOT}/run/singbox-failover.pid"
+FAILOVER_STATUS_FILE="${TEST_ROOT}/var/lib/singbox-failover/status.json"
 
 # 约定：操作函数返回 3 表示“用户主动取消”，不提示失败、不暂停
 CANCEL_RC=3
@@ -125,7 +125,7 @@ CANCEL_RC=3
 EXIT_PANEL_RC=99
 # 约定：更新面板完成后返回 98，由主 shell 用 exec 原地换成新面板（不留下嵌套的旧面板进程）
 RESTART_PANEL_RC=98
-# ysq 快捷命令是否安装成功（save_self 成功才会置 1）
+# sb 快捷命令是否安装成功（save_self 成功才会置 1）
 PANEL_READY=0
 
 # -------------------------
@@ -176,7 +176,7 @@ WORK_DIR="${TEST_ROOT}/var/tmp/sb-work.${WORK_TAG}"
 INSTALL_PREV_FILE=""
 
 cleanup_tmp() {
-  if [ -n "$INSTALL_PREV_FILE" ] && [ -f "$INSTALL_PREV_FILE" ]; then
+  if [ -n "$INSTALL_PREV_FILE" ] && [ -f "$INSTALL_PREV_FILE" ] && [ "${ACTION_WRITE_LOCKED:-0}" = "1" ]; then
     mv -f "$INSTALL_PREV_FILE" "$STATE_FILE" 2>/dev/null || true
   fi
   rm -rf "$WORK_DIR" 2>/dev/null || true
@@ -216,8 +216,8 @@ usage() {
 说明：
   - 已存在有效的 ${STATE_FILE} 时直接沿用其中的 UUID / 密钥 / 节点，不会覆盖。
   - 节点端口必须 >= ${MIN_NODE_PORT}，低于该值会直接报错退出。
-  - SS-2022（${SS2022_METHOD}）同时监听 TCP+UDP，仅面向本地 myself 单用户，不与中控面板同步。
-  - Snell v${SNELL_VERSION}（mode=${SNELL_MODE}）监听 TCP（可与 TUIC UDP 复用同端口），仅面向本地 myself 单用户，每节点独立 PSK，不与中控面板同步。
+  - SS-2022（${SS2022_METHOD}）同时监听 TCP+UDP，支持多用户（统一用户体系与中控同步）。
+  - Snell v${SNELL_VERSION}（mode=${SNELL_MODE}）监听 TCP（可与 TUIC UDP 复用同端口），支持多用户（每节点独立 PSK，每人独立 UserKey，统一用户体系与中控同步）。
 EOF
 }
 
@@ -230,7 +230,6 @@ set_action() {
   ACTION="$1"
 }
 
-AGENT_PAYLOAD=""
 while [ "$#" -gt 0 ]; do
   arg="$1"
   case "$arg" in
@@ -239,13 +238,7 @@ while [ "$#" -gt 0 ]; do
     ss2022=*) CLI_SS2022="${arg#*=}" ;;
     snell=*) CLI_SNELL="${arg#*=}" ;;
     -y|--yes) CLI_YES="1" ;;
-    panel|upgrade|agent-inventory|agent-detach) set_action "$arg" ;;
-    agent-apply)
-      set_action "$arg"
-      [ "$#" -ge 2 ] || { err "agent-apply 需要快照文件路径。"; exit 2; }
-      AGENT_PAYLOAD="$2"
-      shift
-      ;;
+    panel|upgrade) set_action "$arg" ;;
     -h|--help|help) usage; exit 0 ;;
     *) err "未知参数：${arg}"; usage >&2; exit 1 ;;
   esac
@@ -423,21 +416,32 @@ singbox_bin_works() {
     && printf '%s\n' "$out" | grep -q 'with_utls'
 }
 
-remove_broken_singbox_bins() {
-  local bin
-  bin="$(command -v sing-box 2>/dev/null || true)"
-  if [ -n "$bin" ] && ! "$bin" version >/dev/null 2>&1; then
-    warn "检测到 sing-box 可执行文件存在但无法运行：$bin"
-    rm -f "$bin"
+# Verify the candidate before replacing a working binary. Keep the previous file
+# beside it so a failed service check can roll back without another download.
+CANDIDATES=""
+activate_binary() {
+  local src="$1" dest="$2" ver="$3" stage="$2.new.$WORK_TAG" actual
+  install -m 755 "$src" "$stage" || return 1
+  if [ "$dest" = "$CORE_BIN_FILE" ]; then
+    singbox_bin_works "$stage" || return 1
+    actual="$("$stage" version | awk 'NR==1{print $3}')"
+    if [ -s "$CONFIG_FILE" ]; then
+      "$stage" -D "$CORE_DATA_DIR" -c "$CONFIG_FILE" check || return 1
+    fi
+  else
+    singbox_plus_works "$stage" || return 1
+    actual="$(singbox_plus_current_version "$stage")"
   fi
-
-  bin="$CORE_BIN_FILE"
-  if [ -e "$bin" ] && ! singbox_bin_works "$bin"; then
-    warn "删除无法运行或缺少必要编译标签的 sing-box：$bin"
-    rm -f "$bin"
+  [ "$actual" = "$ver" ] || { err "下载程序版本与请求不符。"; return 1; }
+  if [ -n "$CANDIDATES" ]; then
+    mv -f "$stage" "$CANDIDATES/$(basename "$dest")" || return 1
+    printf '%s' "$ver" > "$CANDIDATES/$(basename "$dest").version"
+    return
   fi
-
-  hash -r 2>/dev/null || true
+  if [ -f "$dest" ]; then
+    cp -p "$dest" "$dest.restore.$WORK_TAG" && mv -f "$dest.restore.$WORK_TAG" "$dest.previous" || return 1
+  fi
+  mv -f "$stage" "$dest"
 }
 
 valid_version() {
@@ -482,31 +486,25 @@ install_singbox_release() {
   sums_file="${tmp_dir}/SHA256SUMS"
 
   info "正在下载自编译 sing-box ${version} / ${arch}"
-  curl -fL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 --retry 3 -o "$tar_file" "${base}/${tar_name}" \
+  curl --proto '=https' --tlsv1.2 -fL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 --retry 3 -o "$tar_file" "${base}/${tar_name}" \
     || die "sing-box 下载失败：${base}/${tar_name}"
 
-  # SHA256 校验（默认 fail-closed；仅显式设置 SINGBOX_ALLOW_UNVERIFIED=1 时允许跳过缺失的 SHA256SUMS/条目）
-  if curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$sums_file" "${base}/SHA256SUMS" 2>/dev/null; then
+  # SHA256 校验（严格 fail-closed，不允许跳过校验）
+  if curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$sums_file" "${base}/SHA256SUMS" 2>/dev/null; then
     expect="$(awk -v f="$tar_name" '{n=$2; sub(/^\.\//,"",n); sub(/^\*/,"",n); if (n==f) {print $1; exit}}' "$sums_file")"
     actual="$(sha256sum "$tar_file" | awk '{print $1}')"
     if [ -z "$expect" ]; then
-      if [ "${SINGBOX_ALLOW_UNVERIFIED:-0}" = "1" ]; then
-        warn "SHA256SUMS 中没有 ${tar_name}，已按 SINGBOX_ALLOW_UNVERIFIED=1 跳过校验。"
-      else
-        rm -rf "$tmp_dir"
-        die "SHA256SUMS 中缺少 ${tar_name} 校验记录，已拒绝安装（如确需跳过，请显式设置 SINGBOX_ALLOW_UNVERIFIED=1）。"
-      fi
+      rm -rf "$tmp_dir"
+      die "SHA256SUMS 中缺少 ${tar_name} 校验记录，已拒绝安装。"
     elif ! [[ "$expect" =~ ^[0-9a-fA-F]{64}$ ]] || ! [[ "$actual" =~ ^[0-9a-fA-F]{64}$ ]] || [ "${expect,,}" != "${actual,,}" ]; then
       rm -rf "$tmp_dir"
       die "sing-box 压缩包 SHA256 校验失败（期望 ${expect:-缺失}，实际 ${actual:-未知}）。"
     else
       ok "SHA256 校验通过。"
     fi
-  elif [ "${SINGBOX_ALLOW_UNVERIFIED:-0}" = "1" ]; then
-    warn "未能下载 SHA256SUMS，已按 SINGBOX_ALLOW_UNVERIFIED=1 跳过完整性校验。"
   else
     rm -rf "$tmp_dir"
-    die "无法下载 sing-box SHA256SUMS 校验文件，已拒绝安装（如确需跳过，请显式设置 SINGBOX_ALLOW_UNVERIFIED=1）。"
+    die "无法下载 sing-box SHA256SUMS 校验文件，已拒绝安装。"
   fi
 
   tar -xzf "$tar_file" -C "$tmp_dir" || die "sing-box 解压失败。"
@@ -516,8 +514,7 @@ install_singbox_release() {
 
   mkdir -p "$(dirname "$CORE_BIN_FILE")"
   stage="${CORE_BIN_FILE}.new.${WORK_TAG}"
-  install -m 755 "$found_bin" "$stage"
-  mv -f "$stage" "$CORE_BIN_FILE"
+  activate_binary "$found_bin" "$CORE_BIN_FILE" "$version" || die "候选核心不可用，保留原程序。"
   rm -rf "$tmp_dir"
   hash -r 2>/dev/null || true
 }
@@ -584,13 +581,13 @@ install_singbox_plus_release() {
   sums_file="${tmp_dir}/SHA256SUMS"
 
   info "正在下载 singbox-plus ${version} / ${arch}"
-  if ! curl -fL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 --retry 3 -o "$tar_file" "${base}/${tar_name}"; then
+  if ! curl --proto '=https' --tlsv1.2 -fL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 --retry 3 -o "$tar_file" "${base}/${tar_name}"; then
     err "singbox-plus 下载失败：${base}/${tar_name}"
     rm -rf "$tmp_dir"
     return 1
   fi
 
-  if ! curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$sums_file" "${base}/SHA256SUMS"; then
+  if ! curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$sums_file" "${base}/SHA256SUMS"; then
     err "无法下载 singbox-plus 官方 SHA256SUMS 校验文件，已拒绝安装。"
     rm -rf "$tmp_dir"
     return 1
@@ -620,20 +617,9 @@ install_singbox_plus_release() {
 
   mkdir -p "$(dirname "$SINGBOX_PLUS_BIN")" || { rm -rf "$tmp_dir"; return 1; }
   stage="${SINGBOX_PLUS_BIN}.new.${WORK_TAG}"
-  if ! install -m 755 "$found_bin" "$stage" || ! mv -f "$stage" "$SINGBOX_PLUS_BIN"; then
-    rm -f "$stage"
-    rm -rf "$tmp_dir"
-    err "安装 singbox-plus 到 ${SINGBOX_PLUS_BIN} 失败。"
-    return 1
-  fi
+  activate_binary "$found_bin" "$SINGBOX_PLUS_BIN" "$version" || { rm -rf "$tmp_dir"; err "候选辅助程序不匹配，保留原版本。"; return 1; }
   rm -rf "$tmp_dir"
-
-  if ! singbox_plus_works "$SINGBOX_PLUS_BIN"; then
-    rm -f "$SINGBOX_PLUS_BIN"
-    err "singbox-plus 无法运行，请检查 CPU 架构。"
-    return 1
-  fi
-  ok "singbox-plus 安装完成：$("$SINGBOX_PLUS_BIN" version 2>/dev/null | head -n 1)"
+  ok "singbox-plus $version 校验完成。"
 }
 
 ensure_singbox_plus() {
@@ -643,31 +629,26 @@ ensure_singbox_plus() {
   fi
   if [ -e "$SINGBOX_PLUS_BIN" ] && ! singbox_plus_works "$SINGBOX_PLUS_BIN"; then
     warn "检测到 singbox-plus 存在但无法运行，将重新安装。"
-    rm -f "$SINGBOX_PLUS_BIN"
   fi
   install_singbox_plus_release
 }
 
-upgrade_singbox_plus_if_outdated() {
-  local cur_ver="" latest_ver=""
-  [ -z "$TEST_ROOT" ] || return 0
-  singbox_plus_works "$SINGBOX_PLUS_BIN" || return 0
-
-  cur_ver="$(singbox_plus_current_version "$SINGBOX_PLUS_BIN")"
-  latest_ver="${SINGBOX_PLUS_VERSION:-}"
-  [ -n "$latest_ver" ] || latest_ver="$(get_latest_singbox_plus_version)"
-  latest_ver="${latest_ver#v}"
-
-  if ! valid_version "$latest_ver"; then
-    return 0
+# Keep downloads and repository checks out of the shared configuration lock.
+prepare_releases() {
+  local force="$1" cur_ver="" latest_ver=""
+  CANDIDATES="$(new_work_dir)" || return 1
+  if [ "$force" = force ] || ! singbox_bin_works; then install_singbox_release || return 1; fi
+  if ! singbox_plus_works; then
+    install_singbox_plus_release || return 1
+  elif [ "$force" != install ]; then
+    cur_ver="$(singbox_plus_current_version)"
+    latest_ver="${SINGBOX_PLUS_VERSION:-$(get_latest_singbox_plus_version)}"
+    if valid_version "$latest_ver" && [ "$cur_ver" != "$latest_ver" ]; then
+      SINGBOX_PLUS_VERSION="$latest_ver" install_singbox_plus_release || return 1
+    fi
   fi
-  if [ "$cur_ver" = "$latest_ver" ]; then
-    return 0
-  fi
-
-  info "检测到 singbox-plus 新版本：${cur_ver:-未知} -> ${latest_ver}，正在同步更新..."
-  SINGBOX_PLUS_VERSION="$latest_ver" ensure_singbox_plus force \
-    || warn "singbox-plus 更新失败，继续使用当前版本 (${cur_ver:-未知})。"
+  PREPARED="$CANDIDATES"
+  CANDIDATES=""
 }
 
 # 仅当内容变化时才覆盖目标文件；内容有变化返回 0，无变化返回 1
@@ -683,33 +664,58 @@ install_if_changed() {
 cleanup_legacy_log_trim() {
   local legacy_crontab="${TEST_ROOT}/etc/crontabs/root"
   local had_systemd_unit=0
-  if [ -e "${TEST_ROOT}/etc/systemd/system/ysq-log-trim.timer" ] \
-      || [ -e "${TEST_ROOT}/etc/systemd/system/ysq-log-trim.service" ]; then
+  if [ -e "${TEST_ROOT}/etc/systemd/system/singbox-log-trim.timer" ] \
+      || [ -e "${TEST_ROOT}/etc/systemd/system/singbox-log-trim.service" ]; then
     had_systemd_unit=1
   fi
   if [ "$SERVICE_MANAGER" = "systemd" ]; then
-    systemctl disable --now ysq-log-trim.timer >/dev/null 2>&1 || true
-    systemctl stop ysq-log-trim.service >/dev/null 2>&1 || true
+    systemctl disable --now singbox-log-trim.timer >/dev/null 2>&1 || true
+    systemctl stop singbox-log-trim.service >/dev/null 2>&1 || true
   fi
   rm -f \
-    "${TEST_ROOT}/usr/local/libexec/ysq-singbox-log-trim" \
-    "${TEST_ROOT}/etc/systemd/system/ysq-log-trim.timer" \
-    "${TEST_ROOT}/etc/systemd/system/ysq-log-trim.service" \
-    "${TEST_ROOT}/etc/periodic/hourly/ysq-singbox-log-trim" \
-    "${TEST_ROOT}/run/ysq-log-trim.lock" \
-    "${TEST_ROOT}/usr/local/libexec/ysq-grpcurl" \
-    "${TEST_ROOT}/usr/local/libexec/ysq-failover.py"
-  if [ -f "$legacy_crontab" ] && grep -q '# ysq-log-trim$' "$legacy_crontab" 2>/dev/null; then
-    sed -i '/# ysq-log-trim$/d' "$legacy_crontab"
+    "${TEST_ROOT}/usr/local/libexec/singbox-log-trim" \
+    "${TEST_ROOT}/etc/systemd/system/singbox-log-trim.timer" \
+    "${TEST_ROOT}/etc/systemd/system/singbox-log-trim.service" \
+    "${TEST_ROOT}/etc/periodic/hourly/singbox-log-trim" \
+    "${TEST_ROOT}/run/singbox-log-trim.lock" \
+    "${TEST_ROOT}/usr/local/libexec/singbox-grpcurl" \
+    "${TEST_ROOT}/usr/local/libexec/singbox-failover.py"
+  if [ -f "$legacy_crontab" ] && grep -q '# singbox-log-trim$' "$legacy_crontab" 2>/dev/null; then
+    sed -i '/# singbox-log-trim$/d' "$legacy_crontab"
   fi
   if [ "$had_systemd_unit" -eq 1 ]; then
     service_daemon_reload
   fi
 }
 
-# 只在安装 / 更新内核时调用；restart_singbox 不再重写 unit
+systemd_uses_unit_start_limit() {
+  local ver=""
+  ver="$(systemctl --version 2>/dev/null | awk 'NR==1{print $2}' || true)"
+  if [[ "$ver" =~ ^[0-9]+$ ]] && [ "$ver" -lt 230 ]; then
+    return 1
+  fi
+  return 0
+}
+
+openrc_has_supervise_daemon() {
+  command -v supervise-daemon >/dev/null 2>&1
+}
+
+emit_openrc_supervisor() {
+  if openrc_has_supervise_daemon; then
+    printf '%s\n' \
+      'supervisor="supervise-daemon"' \
+      'respawn_delay=5' \
+      'respawn_max=0'
+  else
+    warn "当前 OpenRC 环境未检测到 supervise-daemon，无法启用崩溃自动拉起，将退回后台模式。" >&2
+    printf '%s\n' 'command_background="yes"'
+  fi
+}
+
+# 只在安装 / 更新内核 / 开启开机自启时调用；restart_singbox 不再重写 unit
 ensure_singbox_service() {
-  local wd
+  local wd unit_limit="" service_limit=""
 
   SING_BOX_BIN="$(resolve_singbox_bin)"
   if [ -z "$SING_BOX_BIN" ]; then
@@ -721,20 +727,27 @@ ensure_singbox_service() {
 
   case "$SERVICE_MANAGER" in
     systemd)
+      if systemd_uses_unit_start_limit; then
+        unit_limit="StartLimitIntervalSec=0"
+      else
+        service_limit="StartLimitInterval=0"
+      fi
       cat > "$wd/unit" <<EOF
 [Unit]
 Description=sing-box service
 Documentation=https://sing-box.sagernet.org
 After=network.target nss-lookup.target
 Wants=network.target
+${unit_limit}
 
 [Service]
 User=sing-box
 Group=sing-box
 Type=simple
 ExecStart=${SINGBOX_PLUS_BIN} wrap --dir ${CORE_LOG_DIR} --name sing-box.log --max 4M --keep 2 -- ${SING_BOX_BIN} -D ${CORE_DATA_DIR} -c ${CONFIG_FILE} run
-Restart=on-failure
-RestartSec=10s
+Restart=always
+RestartSec=5s
+${service_limit}
 LimitNOFILE=infinity
 
 [Install]
@@ -749,10 +762,10 @@ EOF
       cat > "$wd/unit" <<EOF
 #!/sbin/openrc-run
 description="sing-box service"
+$(emit_openrc_supervisor)
 command="${SINGBOX_PLUS_BIN}"
 command_args="wrap --dir ${CORE_LOG_DIR} --name sing-box.log --max 4M --keep 2 -- ${SING_BOX_BIN} -D ${CORE_DATA_DIR} -c ${CONFIG_FILE} run"
 command_user="sing-box:sing-box"
-command_background="yes"
 pidfile="${CORE_PID_FILE}"
 output_log="/dev/null"
 error_log="/dev/null"
@@ -771,7 +784,7 @@ EOF
       cleanup_legacy_log_trim
       ;;
     none)
-      warn "未检测到 systemd/openrc，将使用 nohup 后台方式管理 sing-box。"
+      warn "未检测到 systemd/openrc，将使用 nohup 后台方式管理 sing-box（不支持开机自启与崩溃自动拉起）。"
       cleanup_legacy_log_trim
       ;;
   esac
@@ -779,22 +792,65 @@ EOF
   rm -rf "$wd"
 }
 
-service_enable() {
-  [ "$SERVICE_MANAGER" != "test" ] || return 0
+enable_named_service() {
+  local name="$1"
   case "$SERVICE_MANAGER" in
-    systemd) systemctl enable sing-box >/dev/null 2>&1 || true ;;
-    openrc) rc-update add sing-box default >/dev/null 2>&1 || true ;;
-    none) return 0 ;;
+    systemd) systemctl enable "$name" >/dev/null 2>&1 ;;
+    openrc) rc-update add "$name" default >/dev/null 2>&1 ;;
+    test)
+      mkdir -p "${TEST_ROOT}/run"
+      : > "${TEST_ROOT}/run/test-${name}-enabled"
+      ;;
+    *) return 1 ;;
   esac
 }
 
-service_disable() {
-  [ "$SERVICE_MANAGER" != "test" ] || return 0
+disable_named_service() {
+  local name="$1"
   case "$SERVICE_MANAGER" in
-    systemd) systemctl disable sing-box >/dev/null 2>&1 || true ;;
-    openrc) rc-update del sing-box default >/dev/null 2>&1 || true ;;
-    none) return 0 ;;
+    systemd) systemctl disable "$name" >/dev/null 2>&1 ;;
+    openrc) rc-update del "$name" default >/dev/null 2>&1 ;;
+    test) rm -f "${TEST_ROOT}/run/test-${name}-enabled" ;;
+    *) return 1 ;;
   esac
+}
+
+is_named_service_enabled() {
+  local name="$1" out=""
+  case "$SERVICE_MANAGER" in
+    systemd)
+      out="$(systemctl is-enabled "$name" 2>/dev/null || true)"
+      [ "$out" = "enabled" ]
+      ;;
+    openrc)
+      if command -v rc-update >/dev/null 2>&1 && rc-update show default 2>/dev/null | awk '{print $1}' | grep -Fxq "$name"; then
+        return 0
+      fi
+      [ -L "${TEST_ROOT}/etc/runlevels/default/${name}" ]
+      ;;
+    test) [ -f "${TEST_ROOT}/run/test-${name}-enabled" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+is_named_service_autorespawn() {
+  local systemd_file="$1" openrc_file="$2"
+  case "$SERVICE_MANAGER" in
+    systemd) [ -f "$systemd_file" ] && grep -qE '^Restart=(always|on-failure)$' "$systemd_file" 2>/dev/null ;;
+    openrc) [ -f "$openrc_file" ] && grep -q '^supervisor="supervise-daemon"$' "$openrc_file" 2>/dev/null ;;
+    test) [ -f "$systemd_file" ] || [ -f "$openrc_file" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+service_enable() {
+  [ "$SERVICE_MANAGER" != "none" ] || return 0
+  enable_named_service sing-box
+}
+
+service_disable() {
+  [ "$SERVICE_MANAGER" != "none" ] || return 0
+  disable_named_service sing-box
 }
 
 list_residual_singbox_pids() {
@@ -883,76 +939,8 @@ service_stop() {
 # 失败返回 1（不 die），方便上层回滚
 service_restart() {
   state_write_guard || return $?
-  flush_agent_traffic
-  if [ "$SERVICE_MANAGER" = "test" ]; then
-    if [ -f "${TEST_ROOT}/run/test-restart-fail-once" ]; then
-      rm -f "${TEST_ROOT}/run/test-restart-fail-once" "${TEST_ROOT}/run/test-singbox-running"
-      return 1
-    fi
-    [ ! -f "${TEST_ROOT}/run/test-restart-fail" ] || return 1
-    mkdir -p "${TEST_ROOT}/run"
-    : > "${TEST_ROOT}/run/test-singbox-running"
-    printf '%s\n' restart >> "${TEST_ROOT}/run/test-restarts"
-    return 0
-  fi
-  case "$SERVICE_MANAGER" in
-    systemd)
-      if ! systemctl restart sing-box 9>&-; then
-        err "systemctl restart sing-box 失败。"
-        [ ! -f "$LOG_FILE" ] || tail -n 20 "$LOG_FILE" >&2
-        journalctl -u sing-box -n 20 --no-pager 2>/dev/null >&2 || true
-        return 1
-      fi
-      sleep 1
-      if ! systemctl is-active --quiet sing-box; then
-        err "sing-box 启动后异常退出。"
-        [ ! -f "$LOG_FILE" ] || tail -n 20 "$LOG_FILE" >&2
-        journalctl -u sing-box -n 20 --no-pager 2>/dev/null >&2 || true
-        return 1
-      fi
-      ;;
-    openrc)
-      if ! rc-service sing-box restart 9>&-; then
-        err "rc-service sing-box restart 失败。"
-        tail -n 20 "$LOG_FILE" 2>/dev/null >&2 || true
-        return 1
-      fi
-      sleep 1
-      if ! rc-service sing-box status >/dev/null 2>&1; then
-        err "sing-box 启动后异常退出。"
-        tail -n 20 "$LOG_FILE" 2>/dev/null >&2 || true
-        return 1
-      fi
-      ;;
-    none)
-      SKIP_AGENT_FLUSH=1 service_stop
-      SING_BOX_BIN="$(resolve_singbox_bin)"
-      if [ -z "$SING_BOX_BIN" ]; then
-        err "未找到 sing-box 可执行文件。"
-        return 1
-      fi
-      ensure_singbox_plus || return 1
-      install -d -m 755 -o sing-box -g sing-box "$CORE_DATA_DIR" "$CORE_LOG_DIR" 2>/dev/null \
-        || mkdir -p "$CORE_DATA_DIR" "$CORE_LOG_DIR"
-      chown -R sing-box:sing-box "$CORE_DATA_DIR" "$CORE_LOG_DIR" 2>/dev/null || true
-      mkdir -p "$(dirname "$CORE_PID_FILE")" || return 1
-      if id sing-box >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 \
-          && runuser -u sing-box -g sing-box -- true >/dev/null 2>&1; then
-        nohup runuser -u sing-box -g sing-box -- "$SINGBOX_PLUS_BIN" wrap --dir "$CORE_LOG_DIR" --name sing-box.log --max 4M --keep 2 -- "$SING_BOX_BIN" -D "$CORE_DATA_DIR" -c "$CONFIG_FILE" run </dev/null 9>&- >/dev/null 2>&1 &
-      else
-        nohup "$SINGBOX_PLUS_BIN" wrap --dir "$CORE_LOG_DIR" --name sing-box.log --max 4M --keep 2 -- "$SING_BOX_BIN" -D "$CORE_DATA_DIR" -c "$CONFIG_FILE" run </dev/null 9>&- >/dev/null 2>&1 &
-      fi
-      echo $! > "$CORE_PID_FILE"
-      sleep 1
-      if ! kill -0 "$(cat "$CORE_PID_FILE" 2>/dev/null)" 2>/dev/null; then
-        [ ! -f "$LOG_FILE" ] || tail -n 20 "$LOG_FILE" >&2 || true
-        err "sing-box 后台启动失败。"
-        return 1
-      fi
-      ;;
-  esac
-  sync_failover_service || warn "主备切换服务启动失败，请查看 ysq-failover 状态；sing-box 仍按当前落地运行。"
-  return 0
+  "$SINGBOX_PLUS_BIN" config restart || return 1
+  sync_failover_service || warn "请检查主备切换服务。"
 }
 
 service_status() {
@@ -1027,12 +1015,22 @@ get_singbox_pid() {
     if [ "$comm" = "sing-box" ]; then
       pid="$main_pid"
     else
-      # singbox-plus wrap 是多线程 Go 进程，子进程可能挂在任意 task/<tid>/children 下
-      for cpid in $(cat "/proc/${main_pid}/task/"*/children 2>/dev/null || true); do
-        if [[ "$cpid" =~ ^[0-9]+$ ]] && [ "$(cat "/proc/${cpid}/comm" 2>/dev/null || true)" = "sing-box" ]; then
-          pid="$cpid"
-          break
-        fi
+      # OpenRC supervise-daemon -> singbox-plus wrap -> sing-box 可能有多层子进程
+      local -a queue=("$main_pid")
+      local visited=" ${main_pid} " qidx=0 depth_limit=64 cur=""
+      while [ "$qidx" -lt "${#queue[@]}" ] && [ "$qidx" -lt "$depth_limit" ]; do
+        cur="${queue[$qidx]}"
+        qidx=$((qidx + 1))
+        for cpid in $(cat "/proc/${cur}/task/"*/children 2>/dev/null || true); do
+          [[ "$cpid" =~ ^[0-9]+$ ]] || continue
+          [[ "$visited" == *" ${cpid} "* ]] && continue
+          visited="${visited}${cpid} "
+          if [ "$(cat "/proc/${cpid}/comm" 2>/dev/null || true)" = "sing-box" ]; then
+            pid="$cpid"
+            break 2
+          fi
+          queue+=("$cpid")
+        done
       done
       if [ -z "$pid" ] && command -v pgrep >/dev/null 2>&1; then
         pid="$(pgrep -P "$main_pid" -x sing-box 2>/dev/null | head -n 1 || true)"
@@ -1110,20 +1108,17 @@ print_listen_summary() {
   if [ -f "$STATE_FILE" ]; then
     active_users="$(jq -r '[.users[]? | select(.enabled != false)] | length' "$STATE_FILE" 2>/dev/null || echo 0)"
     node_count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
-    standalone_count="$(jq -r '[.nodes[]? | select((.type | startswith("ss2022")) or (.type | startswith("snell")))] | length' "$STATE_FILE" 2>/dev/null || echo 0)"
     [[ "$active_users" =~ ^[0-9]+$ ]] || active_users=0
     [[ "$node_count" =~ ^[0-9]+$ ]] || node_count=0
-    [[ "$standalone_count" =~ ^[0-9]+$ ]] || standalone_count=0
 
-    if [ "$active_users" -gt 0 ] || [ "$standalone_count" -gt 0 ]; then
+    if [ "$active_users" -gt 0 ]; then
       while IFS= read -r p; do
         [ -n "$p" ] || continue
         if ! printf '%s\n' "$tcp_bound" | grep -Fxq "$p"; then
           tcp_missing="${tcp_missing:+${tcp_missing},}${p}"
         fi
-      done < <(jq -r --argjson au "$active_users" '
+      done < <(jq -r '
         .nodes[]?
-        | select((.type | startswith("ss2022")) or (.type | startswith("snell")) or ($au > 0))
         | select((.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") then "tcp+udp" else "tcp" end)) as $pr | $pr == "tcp" or $pr == "tcp+udp")
         | .port' "$STATE_FILE" | sort -nu)
 
@@ -1132,9 +1127,8 @@ print_listen_summary() {
         if ! printf '%s\n' "$udp_bound" | grep -Fxq "$p"; then
           udp_missing="${udp_missing:+${udp_missing},}${p}"
         fi
-      done < <(jq -r --argjson au "$active_users" '
+      done < <(jq -r '
         .nodes[]?
-        | select((.type | startswith("ss2022")) or (.type | startswith("snell")) or ($au > 0))
         | select((.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") then "tcp+udp" else "tcp" end)) as $pr | $pr == "udp" or $pr == "tcp+udp")
         | .port' "$STATE_FILE" | sort -nu)
     fi
@@ -1147,10 +1141,8 @@ print_listen_summary() {
   fi
 
   if [ -z "$issues" ]; then
-    if [ "$active_users" -eq 0 ] && [ "$node_count" -gt 0 ] && [ "$standalone_count" -eq 0 ]; then
+    if [ "$active_users" -eq 0 ] && [ "$node_count" -gt 0 ]; then
       echo -e "监听端口: ${C_GREEN}● 正常${C_RESET}（当前无启用用户，入站监听已暂停）"
-    elif [ "$active_users" -eq 0 ] && [ "$node_count" -gt "$standalone_count" ] && [ "$standalone_count" -gt 0 ]; then
-      echo -e "监听端口: ${C_GREEN}● 正常${C_RESET}（当前无启用多用户，仅本地单用户入站监听中）"
     else
       echo -e "监听端口: ${C_GREEN}● 正常${C_RESET}"
     fi
@@ -1807,8 +1799,12 @@ is_ipv4() {
 is_ipv6() {
   local ip="${1:-}"
   [ "${#ip}" -ge 2 ] && [ "${#ip}" -le 45 ] || return 1
-  [[ "$ip" =~ ^[0-9a-fA-F:.]+$ ]] || return 1
-  [[ "$ip" == *:*:* ]] || return 1
+  [[ "$ip" =~ ^[0-9a-fA-F:]+$ ]] || return 1
+  [[ "$ip" == *:* ]] || return 1
+  [[ "$ip" != *:::* ]] || return 1
+  # Disallow multiple "::" compression markers.
+  local stripped="${ip#*::}"
+  [[ "$stripped" != *::* ]] || return 1
   return 0
 }
 
@@ -2072,23 +2068,16 @@ install_singbox() {
   mkdir -p "$CORE_DATA_DIR" "$CORE_LOG_DIR"
   chown -R sing-box:sing-box "$CORE_DATA_DIR" "$CORE_LOG_DIR" 2>/dev/null || true
   chmod 755 "$CORE_DATA_DIR" "$CORE_LOG_DIR"
-  remove_broken_singbox_bins
 
-  if [ "$force" != "force" ] && singbox_bin_works; then
-    sb_bin="$(resolve_singbox_bin)"
-    ok "检测到 sing-box 已安装：$("$sb_bin" version | head -n 1)"
-  else
-    info "正在安装 sing-box..."
-    install_singbox_release
-    singbox_bin_works "$CORE_BIN_FILE" || die "当前系统无法执行 sing-box 或缺少必要编译标签，请检查 CPU 架构。"
-    ok "sing-box 安装完成：$("$CORE_BIN_FILE" version | head -n 1)"
-  fi
-
-  if [ "$force" = "force" ] && singbox_plus_works "$SINGBOX_PLUS_BIN"; then
-    ensure_singbox_plus force || warn "singbox-plus 更新失败，继续使用当前已安装版本。"
-  else
-    ensure_singbox_plus "$force" || die "singbox-plus 安装失败。"
-  fi
+  local file target
+  for file in sing-box singbox-plus; do
+    if [ -f "$PREPARED/$file" ]; then
+      target="$CORE_BIN_FILE"
+      if [ "$file" = singbox-plus ]; then target="$SINGBOX_PLUS_BIN"; fi
+      activate_binary "$PREPARED/$file" "$target" "$(cat "$PREPARED/$file.version")" || die "安装 $file 失败，保留升级备份。"
+    fi
+  done
+  singbox_bin_works && singbox_plus_works || die "组件不可用，请检查升级备份。"
   ensure_singbox_service
 }
 
@@ -2166,269 +2155,55 @@ state_build() {
   fi
 }
 
-# 直接落盘（不渲染 / 不重启）：用于不影响 sing-box 配置的修改，以及安装流程
+# 直接落盘（不渲染 / 不重启）：优先委托 Go config write 执行 symlink 校验与 fsync + 目录 fsync
 commit_state_plain() {
   [ -n "$NEW_STATE" ] && [ -f "$NEW_STATE" ] || die "内部错误：没有待提交的状态。"
+  if [ ! -L "$STATE_FILE" ] && singbox_plus_works "$SINGBOX_PLUS_BIN"; then
+    if "$SINGBOX_PLUS_BIN" config write --state "$STATE_FILE" < "$NEW_STATE"; then
+      rm -f "$NEW_STATE"
+      NEW_STATE=""
+      return 0
+    fi
+    return 1
+  fi
+  [ ! -L "$STATE_FILE" ] || { err "状态文件不能为符号链接：$STATE_FILE"; return 1; }
   chown root:root "$NEW_STATE" 2>/dev/null || true
   chmod 600 "$NEW_STATE" || return 1
   mv -f "$NEW_STATE" "$STATE_FILE" || return 1
   NEW_STATE=""
 }
 
-rollback_state() {
-  local bak_state="$1" bak_conf="$2" do_restart="$3"
-
-  mv -f "$bak_state" "$STATE_FILE"
-  if [ -n "$bak_conf" ] && [ -f "$bak_conf" ]; then
-    mv -f "$bak_conf" "$CONFIG_FILE"
-  fi
-  render_yaml || true
-  render_info || true
-
-  if [ "$do_restart" = "restart" ]; then
-    restart_singbox || warn "旧配置重启也失败了，请在面板中查看 sing-box 状态。"
-  fi
-}
-
-# 提交 NEW_STATE 并让它生效：
-#   渲染配置(写临时文件 → sing-box check → mv) → 重启；任何一步失败都回滚 state（和 config）
+# All runtime candidates, including standalone edits, use the same Go transaction.
 apply_state() {
-  local bak_state bak_conf=""
-
-  [ -n "$NEW_STATE" ] && [ -f "$NEW_STATE" ] || die "内部错误：没有待提交的状态。"
-
-  bak_state="$(mktemp "${STATE_FILE}.tmp.${WORK_TAG}.XXXXXX")" || die "无法创建备份文件。"
-  if ! cp -p "$STATE_FILE" "$bak_state"; then
-    rm -f "$bak_state" "$NEW_STATE"
-    NEW_STATE=""
-    err "备份状态文件失败（磁盘已满？），本次修改已放弃，状态未改动。"
-    return 1
-  fi
-  if [ -f "$CONFIG_FILE" ]; then
-    bak_conf="$(mktemp "${CONFIG_FILE}.tmp.${WORK_TAG}.XXXXXX")" || die "无法创建备份文件。"
-    if ! cp -p "$CONFIG_FILE" "$bak_conf"; then
-      rm -f "$bak_state" "$bak_conf" "$NEW_STATE"
-      NEW_STATE=""
-      err "备份配置文件失败（磁盘已满？），本次修改已放弃，状态未改动。"
-      return 1
-    fi
-  fi
-
-  if ! commit_state_plain; then
-    rm -f "$bak_state" "$bak_conf"
-    err "写入新状态失败，原配置保持不变。"
-    return 1
-  fi
-
-  if ! render_all; then
-    err "新配置生成 / 检查失败，已回滚到修改前的状态，当前运行的配置未受影响。"
-    rollback_state "$bak_state" "$bak_conf" "no"
-    return 1
-  fi
-
-  if ! restart_singbox || ! is_singbox_running; then
-    err "sing-box 重启或运行检查失败，正在回滚到修改前的状态..."
-    rollback_state "$bak_state" "$bak_conf" "restart"
-    return 1
-  fi
-
-  rm -f "$bak_state"
-  [ -z "$bak_conf" ] || rm -f "$bak_conf"
-  return 0
-}
-
-# 规范化 state，并把旧版本“节点内冗余拷贝的落地信息”迁移到落地池
-ensure_state_defaults() {
-  local tmp secret ss2022_pass snell_psk
-
   state_write_guard || return $?
-  [ -f "$STATE_FILE" ] || { err "未找到状态文件：$STATE_FILE"; return 1; }
-  secret="$(jq -r '.failover_secret // empty' "$STATE_FILE")"
-  [ -n "$secret" ] || secret="$(openssl rand -hex 24)"
-  ss2022_pass="$(jq -r '.ss2022_pass // empty' "$STATE_FILE")"
-  if [ -z "$ss2022_pass" ]; then
-    if [ "${CLI_YES:-}" = "1" ]; then
-      ss2022_pass="$DEFAULT_SS2022_PASS"
-    else
-      ss2022_pass="$(openssl rand -base64 16)"
-    fi
+  local source="$STATE_FILE" old_pid args=()
+  if [ -n "$NEW_STATE" ]; then
+    [ -s "$NEW_STATE" ] || return 1
+    source="$NEW_STATE"
+    args+=(--candidate "$source")
   fi
-  snell_psk="$(jq -r '.snell_psk // empty' "$STATE_FILE")"
-  if [ -z "$snell_psk" ]; then
-    if [ "${CLI_YES:-}" = "1" ]; then
-      snell_psk="$DEFAULT_SNELL_PSK"
-    else
-      snell_psk="$(openssl rand -hex 16)"
-    fi
+  if jq -e 'any(.nodes[]?; .outbound_type=="landing" and (.backup_landing_id//"")!="")' "$source" >/dev/null; then
+    install_failover_bundle || return 1
   fi
-
-  tmp="$(mktemp "${STATE_FILE}.tmp.${WORK_TAG}.XXXXXX")" || return 1
-  if ! jq --arg secret "$secret" --arg ss2022_pass "$ss2022_pass" --arg snell_psk "$snell_psk" '
-    def lid($n; $ls):
-      ( first($ls[] | select(.id == ($n.landing_id // ""))) | .id ) //
-      ( first($ls[] | select(.server == ($n.landing_server // "")
-                              and ((.port | tostring) == (($n.landing_port // "") | tostring)))) | .id ) //
-      null;
-
-    del(.sub_port, .sub_token) |
-    (if has("blocked_domains") then . else .blocked_domains = [] end) |
-    (if has("direct_domains") then . else .direct_domains = [] end) |
-    (if has("routing_rule_sets") then . else .routing_rule_sets = [] end) |
-    .failover_secret = $secret |
-    (if ((.ss2022_pass // "") | length) > 0 then . else .ss2022_pass = $ss2022_pass end) |
-    (if ((.snell_psk // "") | length) > 0 then . else .snell_psk = $snell_psk end) |
-    (if has("ip_version") then . else .ip_version = "ipv4" end) |
-    (if has("landings") then . else .landings = [] end) |
-    (if has("nodes") then . else .nodes = [] end) |
-    # 无损迁移：旧版本的单账号 UUID / TUIC 密码归入第一位用户 myself。
-    # VLESS 客户端只验证 UUID，TUIC 验证 UUID+密码，因此老客户端无需改配置。
-    (if has("users") then
-       if (.users | type) == "array" then . else error("users must be an array") end
-     else .users = [{name:"myself", uuid:.uuid, tuic_pass:(.tuic_pass // .short_id)}]
-     end) |
-    .state_schema = 2 |
-    # 根字段永久保留旧安装身份，供旧落地池兜底使用；增删改用户不覆盖根密钥。
-    # 实际入站用户全部从 .users[] 读取，二者相互独立。
-    .landings |= map(
-      .type = (.type // "vless") |
-      if ((.id // "") | tostring | length) > 0 then .
-      else .id = ("landing_" + ((.server | tostring) | gsub("[^a-zA-Z0-9]"; "_")) + "_" + ((.port // 0) | tostring))
-      end
-    ) |
-    (.snell_psk) as $fallback_snell_psk |
-    .nodes |= map(
-      (if has("protocol") then . else .protocol = (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") then "tcp+udp" else "tcp" end) end) |
-      (if has("outbound_type") then . else .outbound_type = (if .type | endswith("-relay") then "landing" else "direct" end) end) |
-      (if (.type | startswith("snell")) and (((.psk // "") | length) == 0) then .psk = $fallback_snell_psk else . end)
-    ) |
-    # 旧版本：落地信息被拷贝进每个节点 -> 补进落地池
-    reduce (.nodes[] | select(.outbound_type == "landing" and has("landing_server"))) as $n (.;
-      if lid($n; .landings) != null then .
-      else .landings += [{
-        "id": ("landing_" + (($n.landing_server | tostring) | gsub("[^a-zA-Z0-9]"; "_")) + "_" + (($n.landing_port // 0) | tostring)),
-        "server": $n.landing_server,
-        "port": ($n.landing_port | tonumber),
-        "uuid": ($n.landing_uuid // .uuid),
-        "public_key": ($n.landing_public_key // .public_key),
-        "short_id": ($n.landing_short_id // .short_id),
-        "sni": ($n.landing_sni // .reality_sni),
-        "display": ($n.landing_display // $n.landing_server)
-      }]
-      end
-    ) |
-    .landings as $ls |
-    .nodes |= map(
-      if (.outbound_type == "landing") and has("landing_server")
-      then .landing_id = (lid(.; $ls) // .landing_id)
-      else . end
-    ) |
-    # 之后节点只保留 landing_id 引用
-    .nodes |= map(del(.landing_server, .landing_port, .landing_uuid, .landing_public_key,
-                      .landing_short_id, .landing_sni, .landing_display))
-  ' "$STATE_FILE" > "$tmp"; then
-    rm -f "$tmp"
-    err "规范化状态文件失败。"
-    return 1
+  old_pid="$(get_singbox_pid || true)"
+  "$SINGBOX_PLUS_BIN" config apply "${args[@]}" "$@" || return 1
+  if [ -n "$NEW_STATE" ]; then rm -f "$NEW_STATE"; NEW_STATE=""; fi
+  if [ -z "$old_pid" ] || [ "$old_pid" != "$(get_singbox_pid || true)" ]; then
+    sync_failover_service || warn "请检查主备切换服务。"
   fi
-
-  chown root:root "$tmp" 2>/dev/null || true
-  chmod 600 "$tmp"
-  mv -f "$tmp" "$STATE_FILE"
-  return 0
 }
 
-need_tuic_cert() {
-  jq -e '.nodes[]? | select(.type | startswith("tuic"))' "$STATE_FILE" >/dev/null 2>&1
-}
-
-# 证书与 tuic_sni 绑定：SNI 变了会自动重新生成，不需要手动删证书
-ensure_tuic_cert() {
-  local tuic_sni san wd old_sni=""
-
-  need_tuic_cert || return 0
-
-  tuic_sni="$(state_get '.tuic_sni')"
-
-  if [ -z "$TEST_ROOT" ]; then
-    install -d -m 750 -o root -g sing-box "$CERT_DIR" || return 1
-  else
-    mkdir -p "$CERT_DIR" && chmod 750 "$CERT_DIR" || return 1
-  fi
-
-  if [ -f "$CERT_FILE" ] && [ -f "$KEY_FILE" ]; then
-    if [ -f "$CERT_SNI_FILE" ]; then
-      old_sni="$(cat "$CERT_SNI_FILE")"
-    else
-      old_sni="$tuic_sni"   # 旧版本没有记录，视为一致
-    fi
-    if [ "$old_sni" = "$tuic_sni" ]; then
-      if [ ! -f "$CERT_SNI_FILE" ]; then
-        printf '%s' "$tuic_sni" > "$CERT_SNI_FILE"
-        chown root:root "$CERT_SNI_FILE" 2>/dev/null || true
-        chmod 600 "$CERT_SNI_FILE" 2>/dev/null || true
-      fi
-      return 0
-    fi
-    info "TUIC SNI 已变化（${old_sni} -> ${tuic_sni}），重新生成证书。"
-  else
-    info "正在生成 TUIC 自签证书..."
-  fi
-
-  if [[ "$tuic_sni" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$tuic_sni" == *:* ]]; then
-    san="IP:${tuic_sni}"
-  else
-    san="DNS:${tuic_sni}"
-  fi
-
-  wd="$(new_work_dir)" || return 1
-
-  cat > "$wd/openssl.cnf" <<EOF
-[req]
-prompt = no
-default_md = sha256
-distinguished_name = dn
-x509_extensions = v3_req
-
-[dn]
-CN = ${tuic_sni}
-
-[v3_req]
-subjectAltName = ${san}
-keyUsage = digitalSignature, keyEncipherment
-extendedKeyUsage = serverAuth
-EOF
-
-  if ! openssl req -x509 -newkey ec \
-    -pkeyopt ec_paramgen_curve:prime256v1 \
-    -nodes \
-    -sha256 \
-    -keyout "$wd/tuic.key" \
-    -out "$wd/tuic.crt" \
-    -days 3650 \
-    -config "$wd/openssl.cnf" >/dev/null 2>&1; then
-    rm -rf "$wd"
-    err "TUIC 自签证书生成失败。"
-    return 1
-  fi
-
-  if [ -z "$TEST_ROOT" ]; then
-    install -m 640 -o root -g sing-box "$wd/tuic.key" "$KEY_FILE" || { rm -rf "$wd"; return 1; }
-    install -m 644 -o root -g sing-box "$wd/tuic.crt" "$CERT_FILE" || { rm -rf "$wd"; return 1; }
-  else
-    install -m 640 "$wd/tuic.key" "$KEY_FILE" || { rm -rf "$wd"; return 1; }
-    install -m 644 "$wd/tuic.crt" "$CERT_FILE" || { rm -rf "$wd"; return 1; }
-  fi
-  printf '%s' "$tuic_sni" > "$CERT_SNI_FILE"
-  chown root:root "$CERT_SNI_FILE" 2>/dev/null || true
-  chmod 600 "$CERT_SNI_FILE" 2>/dev/null || true
-  rm -rf "$wd"
-
-  ok "TUIC 证书生成完成：$CERT_FILE"
-  return 0
+ensure_state_defaults() {
+  state_write_guard || return $?
+  local args=()
+  if [ "$CLI_YES" = 1 ]; then args+=(--defaults); fi
+  NEW_STATE="$(mktemp "$STATE_FILE.tmp.$WORK_TAG.XXXXXX")" || return 1
+  "$SINGBOX_PLUS_BIN" config normalize --state "$STATE_FILE" "${args[@]}" > "$NEW_STATE" || return 1
+  if cmp -s "$NEW_STATE" "$STATE_FILE"; then rm -f "$NEW_STATE"; NEW_STATE=""; else commit_state_plain; fi
 }
 
 create_state_file() {
-  local uuid private_key public_key short_id tuic_pass ss2022_pass snell_psk server_ip
+  local uuid private_key public_key short_id tuic_pass ss2022_pass user_ss2022_pass snell_psk user_snell_userkey server_ip
   local country_code flag loc ip_version key_choice ipv_choice keypair tmp
   local default_sni reality_sni tuic_sni
 
@@ -2442,7 +2217,9 @@ create_state_file() {
     short_id="$DEFAULT_SHORT_ID"
     tuic_pass="$DEFAULT_TUIC_PASS"
     ss2022_pass="$DEFAULT_SS2022_PASS"
+    user_ss2022_pass="$DEFAULT_USER_SS2022_PASS"
     snell_psk="$DEFAULT_SNELL_PSK"
+    user_snell_userkey="$DEFAULT_USER_SNELL_USERKEY"
   else
     echo "请选择是否生成新的 UUID / REALITY 密钥 / ShortID / SS-2022 密钥 / Snell v6 PSK："
     echo "1) 生成新的"
@@ -2461,10 +2238,12 @@ create_state_file() {
         private_key="$(echo "$keypair" | awk -F': ' '/PrivateKey/ {print $2}')"
         public_key="$(echo "$keypair" | awk -F': ' '/PublicKey/ {print $2}')"
         short_id="$(openssl rand -hex 8)"
-        tuic_pass="$short_id"
+        tuic_pass="$(openssl rand -hex 16)"
         ss2022_pass="$(openssl rand -base64 16)"
+        user_ss2022_pass="$(openssl rand -base64 16)"
         snell_psk="$(openssl rand -hex 16)"
-        [ -n "$uuid" ] && [ -n "$private_key" ] && [ -n "$public_key" ] && [ -n "$ss2022_pass" ] && [ -n "$snell_psk" ] || die "生成密钥失败。"
+        user_snell_userkey="$(openssl rand -hex 16)"
+        [ -n "$uuid" ] && [ -n "$private_key" ] && [ -n "$public_key" ] && [ -n "$short_id" ] && [ -n "$tuic_pass" ] && [ -n "$ss2022_pass" ] && [ -n "$user_ss2022_pass" ] && [ -n "$snell_psk" ] && [ -n "$user_snell_userkey" ] || die "生成密钥失败。"
         ;;
       2)
         warn "将使用脚本内预设参数（密钥公开，仅建议测试使用）。"
@@ -2474,7 +2253,9 @@ create_state_file() {
         short_id="$DEFAULT_SHORT_ID"
         tuic_pass="$DEFAULT_TUIC_PASS"
         ss2022_pass="$DEFAULT_SS2022_PASS"
+        user_ss2022_pass="$DEFAULT_USER_SS2022_PASS"
         snell_psk="$DEFAULT_SNELL_PSK"
+        user_snell_userkey="$DEFAULT_USER_SNELL_USERKEY"
         ;;
       *)
         die "输入错误，只能输入 1 或 2。"
@@ -2536,7 +2317,9 @@ create_state_file() {
     --arg short_id "$short_id" \
     --arg tuic_pass "$tuic_pass" \
     --arg ss2022_pass "$ss2022_pass" \
+    --arg user_ss2022_pass "$user_ss2022_pass" \
     --arg snell_psk "$snell_psk" \
+    --arg user_snell_userkey "$user_snell_userkey" \
     --arg reality_sni "$reality_sni" \
     --arg tuic_sni "$tuic_sni" \
     --arg server_ip "$server_ip" \
@@ -2563,7 +2346,7 @@ create_state_file() {
       direct_domains: [],
       routing_rule_sets: [],
       landings: [],
-      users: [{name: "myself", uuid: $uuid, tuic_pass: $tuic_pass}],
+      users: [{name: "myself", uuid: $uuid, tuic_pass: $tuic_pass, ss2022_pass: $user_ss2022_pass, snell_userkey: $user_snell_userkey}],
       nodes: []
     }' > "$tmp"; then
     rm -f "$tmp"
@@ -2735,7 +2518,7 @@ add_landing_wizard() {
   need_state
   step "添加落地节点"
   local server port type flag loc display id
-  collect_landing_config
+  collect_landing_config || return $?
   server="$(printf '%s' "$LANDING_CONFIG_JSON" | jq -r '.server')"
   port="$(printf '%s' "$LANDING_CONFIG_JSON" | jq -r '.port')"
   type="$(printf '%s' "$LANDING_CONFIG_JSON" | jq -r '.type')"
@@ -2779,7 +2562,7 @@ edit_landing() {
   if [ "$old_type" = "vless" ]; then
     previous="$(jq -c --argjson i "$idx" '. as $s | .landings[$i] | .type="vless" | .uuid=(.uuid // $s.uuid) | .public_key=(.public_key // $s.public_key) | .short_id=(.short_id // $s.short_id) | .sni=(.sni // $s.reality_sni)' "$STATE_FILE")"
   fi
-  collect_landing_config "$previous"
+  collect_landing_config "$previous" || return $?
   previous_config="$(printf '%s' "$previous" | parse_landing_uri --json 2>/dev/null || true)"
   if [ -n "$previous_config" ] && [ "$LANDING_CONFIG_JSON" = "$previous_config" ]; then
     info "落地信息没有变化。"
@@ -2907,14 +2690,13 @@ create_landing_inline() {
   CREATED_LANDING_DISPLAY=""
   before_count="$(landing_count)"
 
-  set +e
+  # Keep the caller's errexit setting so it can handle cancellation.
   (
     set -e
     ACTION_WRITE_LOCKED=0
     add_landing_wizard
   )
   rc=$?
-  set -e
 
   if [ "$rc" -eq 0 ]; then
     after_count="$(landing_count)"
@@ -3357,11 +3139,11 @@ modify_node_wizard() {
   echo "备用: $(jq -r --argjson i "$real_idx" '. as $s | .nodes[$i].backup_landing_id as $id | if $id==null then "未启用" else ([.landings[]|select(.id==$id)|.display][0]//"落地已丢失") end' "$STATE_FILE")"
   if [ "$outbound_type" = "landing" ] && [ -n "$backup_landing_id" ] && [ -f "$FAILOVER_STATUS_FILE" ]; then
     jq -r --arg t "failover-${old_tag}" '
-      if (now - (.checked_at//0)) > 90 then "主备检测状态已超过 90 秒未更新，请检查 ysq-failover 服务。"
+      if (now - (.checked_at//0)) > 90 then "主备检测状态已超过 90 秒未更新，请检查 singbox-failover 服务。"
       elif (.error//"")!="" then "主备检测异常: \(.error)"
       else .groups[]? | select(.tag==$t) |
         "当前出口: \(.selected) (主: \(.primary_ok), 备: \(.backup_ok))" end' "$FAILOVER_STATUS_FILE" 2>/dev/null \
-      || warn "主备检测状态文件不可读或格式异常，请检查 ysq-failover 服务。"
+      || warn "主备检测状态文件不可读或格式异常，请检查 singbox-failover 服务。"
   fi
   echo "--------------------"
   echo
@@ -3401,7 +3183,7 @@ modify_node_wizard() {
     2)
       if [[ "$type" == ss2022* ]]; then
         current_ss_pass="$(state_get '.ss2022_pass // ""')"
-        info "SS-2022 密钥为所有 SS-2022 节点共用（单用户 myself），修改后客户端需同步更新密码。"
+        info "SS-2022 服务端密钥为所有 SS-2022 节点共用（多用户客户端密码格式为 serverKey:userKey），修改后所有客户端需同步更新。"
         new_ss_pass="$(ask_ss2022_pass "$current_ss_pass")"
         if [ "$new_ss_pass" = "$current_ss_pass" ]; then
           info "SS-2022 密钥未改变。"
@@ -3409,7 +3191,7 @@ modify_node_wizard() {
         fi
         state_build --arg p "$new_ss_pass" '.ss2022_pass = $p'
       elif [[ "$type" == snell* ]]; then
-        info "该 PSK 仅作用于当前 Snell v${SNELL_VERSION} 节点（单用户 myself），修改后客户端需同步更新 PSK。"
+        info "该 PSK 作用于当前 Snell v${SNELL_VERSION} 节点的所有用户（每人仍使用各自独立的 UserKey），修改后客户端需同步更新 PSK。"
         new_snell_psk="$(ask_snell_psk "$node_psk")"
         if [ "$new_snell_psk" = "$node_psk" ]; then
           info "Snell v${SNELL_VERSION} PSK 未改变。"
@@ -3534,7 +3316,7 @@ modify_node_wizard() {
 }
 
 # -------------------------
-# 用户管理：同一用户可访问所有 VLESS / TUIC 入站，每人独立 UUID / TUIC Password。
+# 用户管理：同一用户可访问所有 VLESS / TUIC / SS-2022 / Snell 入站，每人独立凭据。
 # -------------------------
 valid_user_name() {
   [[ "${1:-}" =~ ^[A-Za-z0-9]{1,32}$ ]]
@@ -3548,6 +3330,10 @@ valid_tuic_password() {
   [[ "${1:-}" =~ ^[A-Za-z0-9_-]{6,128}$ ]]
 }
 
+valid_snell_userkey() {
+  [[ "${1:-}" =~ ^[A-Za-z0-9_-]{6,128}$ ]]
+}
+
 user_name_taken() {
   jq -e --arg n "$1" --arg ignore "${2:-}" '.users[]? | select(.name == $n and .name != $ignore)' "$STATE_FILE" >/dev/null 2>&1
 }
@@ -3555,9 +3341,9 @@ user_name_taken() {
 list_users_table() {
   need_state
   jq -r "$JQ_TABLE_LIB"'
-    ["序号", "用户名", "VLESS / TUIC UUID", "TUIC 密码"] as $h |
-    [4, 12, 36, 11] as $w |
-    ([.users | to_entries[] | [((.key+1)|tostring), .value.name, .value.uuid, .value.tuic_pass]]) as $rows |
+    ["序号", "用户名", "VLESS / TUIC UUID", "TUIC 密码", "SS-2022 用户密钥", "Snell UserKey"] as $h |
+    [4, 10, 36, 10, 24, 14] as $w |
+    ([.users | to_entries[] | [((.key+1)|tostring), .value.name, .value.uuid, .value.tuic_pass, (.value.ss2022_pass // "-"), (.value.snell_userkey // "-")]]) as $rows |
     table($h; $w; $rows)
   ' "$STATE_FILE"
 }
@@ -3622,21 +3408,46 @@ ask_user_tuic_password() {
   done
 }
 
+ask_user_snell_userkey() {
+  local p=""
+  while true; do
+    read_line "Snell UserKey，留空自动生成: " p
+    p="$(trim "$p")"
+    if [ -z "$p" ]; then
+      openssl rand -hex 16
+      return 0
+    fi
+    if valid_snell_userkey "$p"; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+    warn "Snell UserKey 只能含字母、数字、_、-，长度为 6-128 位。"
+  done
+}
+
 add_user_wizard() {
   need_state
   require_local_user_management || return 1
   step "添加用户"
-  local name uuid password
+  local name uuid password ss2022_pass snell_userkey
   name="$(ask_user_name)"
   uuid="$(ask_user_uuid)"
   password="$(ask_user_tuic_password)"
+  ss2022_pass="$(ask_ss2022_pass)"
+  snell_userkey="$(ask_user_snell_userkey)"
   if jq -e --arg u "$uuid" '.users[] | select(.uuid == $u)' "$STATE_FILE" >/dev/null 2>&1; then
     die "UUID 已被其他用户使用，请重新添加。"
   fi
-  state_build --arg n "$name" --arg u "$uuid" --arg p "$password" \
-    '.users += [{name:$n, uuid:$u, tuic_pass:$p}]'
+  if jq -e --arg k "$ss2022_pass" '.users[] | select(.ss2022_pass == $k)' "$STATE_FILE" >/dev/null 2>&1; then
+    die "SS-2022 用户密钥已被其他用户使用，请重新添加。"
+  fi
+  if jq -e --arg k "$snell_userkey" '.users[] | select(.snell_userkey == $k)' "$STATE_FILE" >/dev/null 2>&1; then
+    die "Snell UserKey 已被其他用户使用，请重新添加。"
+  fi
+  state_build --arg n "$name" --arg u "$uuid" --arg p "$password" --arg ss "$ss2022_pass" --arg sn "$snell_userkey" \
+    '.users += [{name:$n, uuid:$u, tuic_pass:$p, ss2022_pass:$ss, snell_userkey:$sn}]'
   apply_state
-  ok "用户 ${name} 添加成功，VLESS / TUIC 已生效。"
+  ok "用户 ${name} 添加成功，VLESS / TUIC / SS-2022 / Snell 已生效。"
   info "节点直链和 Clash YAML 已重新生成，可在主菜单查看。"
 }
 
@@ -3644,7 +3455,7 @@ modify_user_wizard() {
   need_state
   require_local_user_management || return 1
   step "修改用户"
-  local count pick idx name uuid pass new choice
+  local count pick idx name uuid pass ss_pass snell_key new choice
   count="$(jq '.users|length' "$STATE_FILE")"
   list_users_table
   read_line "请输入要修改的用户序号，0 返回: " pick
@@ -3652,12 +3463,14 @@ modify_user_wizard() {
   if [ -z "$pick" ] || [ "$pick" = "0" ]; then return "$CANCEL_RC"; fi
   valid_index "$pick" "$count" || { warn "用户序号无效。"; return 1; }
   idx=$((10#$pick - 1))
-  IFS=$'\x1f' read -r name uuid pass < <(jq -r --argjson i "$idx" '.users[$i] | [.name,.uuid,.tuic_pass] | join("\u001f")' "$STATE_FILE")
+  IFS=$'\x1f' read -r name uuid pass ss_pass snell_key < <(jq -r --argjson i "$idx" '.users[$i] | [.name,.uuid,.tuic_pass,(.ss2022_pass // ""),(.snell_userkey // "")] | join("\u001f")' "$STATE_FILE")
   echo "当前用户: ${name} / UUID: ${uuid}"
   echo "1) 修改用户名"
   echo "2) 修改 UUID"
   echo "3) 修改 TUIC 密码"
-  echo "4) 重置 UUID + TUIC 密码"
+  echo "4) 修改 SS-2022 用户密钥"
+  echo "5) 修改 Snell UserKey"
+  echo "6) 重置全部凭据（UUID + TUIC + SS-2022 + Snell）"
   echo "0) 返回"
   read_line "请选择: " choice
   case "$choice" in
@@ -3680,13 +3493,31 @@ modify_user_wizard() {
       state_build --argjson i "$idx" --arg p "$new" '.users[$i].tuic_pass=$p'
       ;;
     4)
+      new="$(ask_ss2022_pass "$ss_pass")"
+      if jq -e --argjson i "$idx" --arg k "$new" '.users | to_entries[] | select(.key != $i and .value.ss2022_pass == $k)' "$STATE_FILE" >/dev/null 2>&1; then
+        die "该 SS-2022 用户密钥已被其他用户使用。"
+      fi
+      [ "$new" != "$ss_pass" ] || return "$CANCEL_RC"
+      state_build --argjson i "$idx" --arg k "$new" '.users[$i].ss2022_pass=$k'
+      ;;
+    5)
+      new="$(ask_user_snell_userkey)"
+      if jq -e --argjson i "$idx" --arg k "$new" '.users | to_entries[] | select(.key != $i and .value.snell_userkey == $k)' "$STATE_FILE" >/dev/null 2>&1; then
+        die "该 Snell UserKey 已被其他用户使用。"
+      fi
+      [ "$new" != "$snell_key" ] || return "$CANCEL_RC"
+      state_build --argjson i "$idx" --arg k "$new" '.users[$i].snell_userkey=$k'
+      ;;
+    6)
       local sb_bin
       sb_bin="$(resolve_singbox_bin)"
       [ -n "$sb_bin" ] || die "未找到 sing-box 可执行文件。"
       new="$("$sb_bin" generate uuid)"
       pass="$(openssl rand -hex 16)"
-      state_build --argjson i "$idx" --arg u "$new" --arg p "$pass" \
-        '.users[$i] |= (.uuid=$u | .tuic_pass=$p)'
+      ss_pass="$(openssl rand -base64 16)"
+      snell_key="$(openssl rand -hex 16)"
+      state_build --argjson i "$idx" --arg u "$new" --arg p "$pass" --arg ss "$ss_pass" --arg sn "$snell_key" \
+        '.users[$i] |= (.uuid=$u | .tuic_pass=$p | .ss2022_pass=$ss | .snell_userkey=$sn)'
       ;;
     0) return "$CANCEL_RC" ;;
     *) warn "无效选项。"; return 1 ;;
@@ -3712,7 +3543,7 @@ delete_user_wizard() {
   valid_index "$pick" "$count" || { warn "用户序号无效。"; return 1; }
   idx=$((10#$pick - 1))
   name="$(jq -r --argjson i "$idx" '.users[$i].name' "$STATE_FILE")"
-  warn "删除后，用户 ${name} 的全部 VLESS / TUIC 连接将失效。"
+  warn "删除后，用户 ${name} 的全部 VLESS / TUIC / SS-2022 / Snell 连接将失效。"
   confirm_or_cancel "输入 y 确认删除 ${name}: " n "" || return $?
   state_build --argjson i "$idx" 'del(.users[$i])'
   apply_state
@@ -3769,7 +3600,7 @@ show_traffic_stats() {
     err "无法读取 127.0.0.1:${V2RAY_API_PORT} 的 V2Ray API 统计。"
     sed -n '1,8p' "$errors" >&2
     if grep -Eqi 'connection refused|connect: connection|deadline exceeded|no route to host|timeout' "$errors"; then
-      warn "API ${V2RAY_API_PORT} 无法连接。请检查 ysq 面板常驻端口指示，以及 sing-box 是否已启动。"
+      warn "API ${V2RAY_API_PORT} 无法连接。请检查 sb 面板常驻端口指示，以及 sing-box 是否已启动。"
     elif grep -Eqi 'unknown service|unimplemented' "$errors"; then
       warn "服务名不匹配或服务器未启用统计服务。请检查 sing-box 的 with_v2ray_api 编译标签和配置。"
     else
@@ -4136,6 +3967,8 @@ update_core_wizard() {
     confirm_or_cancel "确认更新到最新版本？输入 y 确认 [默认 y]: " y "" || return $?
   fi
 
+  SINGBOX_VERSION="$latest_ver" prepare_releases force || return 1
+  backup_upgrade || return 1
   state_write_guard || return $?
   # 先备份旧二进制，安装或重启失败时恢复，避免把服务搞成“没有可执行文件”或停服
   local orig_bin="$bin"
@@ -4163,10 +3996,7 @@ update_core_wizard() {
     if [ "$new_ver" != "$latest_ver" ]; then
       warn "当前版本 ${new_ver:-未知} 与 Release 最新版 ${latest_ver} 不一致。"
     fi
-    if service_restart && is_singbox_running; then
-      if [ "$agent_was_active" -eq 1 ]; then
-        agent_service_start || warn "singbox-plus 已更新，但重启 ysq-agent 失败，请在「中控连接管理」中检查状态。"
-      fi
+    if service_restart && is_singbox_running && { [ "$agent_was_active" = 0 ] || agent_service_start; }; then
       rm -rf "$wd"
       ok "更新并重启完成。"
       return 0
@@ -4247,10 +4077,8 @@ refresh_ip_wizard() {
   state_build --arg ver "$new_ver" --arg ip "$new_ip" '.ip_version = $ver | .server_ip = $ip'
   # server_ip / ip_version 只影响分享链接与 Clash YAML，不影响 config.json（入站固定监听 ::），
   # 所以只落盘并重新生成链接 / YAML，不重启 sing-box，不会断开现有连接。
-  commit_state_plain
-  render_yaml || warn "生成 Clash YAML 失败。"
-  render_info || warn "生成节点信息文件失败。"
-  ok "已更新公网 IP 为 ${new_ip} (${new_ver})，节点链接与 Clash YAML 已重新生成（sing-box 未重启）。"
+  apply_state || return 1
+  ok "已更新公网 IP 为 ${new_ip} (${new_ver})，节点链接与 Clash YAML 已重新生成。"
 }
 
 # -------------------------
@@ -4343,7 +4171,7 @@ add_cli_node() {
 # 安装时创建的节点只来自命令行 vless= / tuic= / ss2022= / snell=；没有指定就不创建任何节点，也不提问
 choose_initial_nodes() {
   if [ -z "$CLI_VLESS" ] && [ -z "$CLI_TUIC" ] && [ -z "$CLI_SS2022" ] && [ -z "$CLI_SNELL" ]; then
-    info "未指定 vless= / tuic= / ss2022= / snell=，本次不创建任何节点。安装完成后输入 ysq 打开面板添加。"
+    info "未指定 vless= / tuic= / ss2022= / snell=，本次不创建任何节点。安装完成后输入 sb 打开面板添加。"
     return 0
   fi
 
@@ -4358,696 +4186,6 @@ choose_initial_nodes() {
 # 渲染：配置 / 信息 / YAML
 #   这些函数失败时 return 1（不 die），由上层决定是否回滚
 # -------------------------
-# 检查配置文件。
-#   - check 正常失败（配置有错）：返回 1
-#   - check 被系统杀掉（退出码 137，多半是内存不足）：先重试一次；
-#     仍被杀就用 jq 确认 JSON 合法后跳过 check，交给「启动服务」来验证（启动失败会自动回滚）
-check_config_file() {
-  local f="$1" rc=0 sb=""
-
-  sb="$(resolve_singbox_bin)"
-  [ -n "$sb" ] || { err "未找到 sing-box 可执行文件。"; return 1; }
-
-  "$sb" check -c "$f" && return 0 || rc=$?
-  [ "$rc" -eq 137 ] || return 1
-
-  warn "sing-box check 被系统杀掉（137，疑似内存不足），1 秒后重试一次..."
-  sleep 1
-  rc=0
-  "$sb" check -c "$f" && return 0 || rc=$?
-  [ "$rc" -eq 137 ] || return 1
-
-  warn "重试仍被杀：内存不足。改为用 jq 确认 JSON 合法后跳过 check，直接启动服务验证（启动失败会自动回滚）。"
-  if ! jq -e . "$f" >/dev/null 2>&1; then
-    err "配置不是合法的 JSON。"
-    return 1
-  fi
-  return 0
-}
-
-render_config() {
-  local tmp
-
-  state_write_guard || return $?
-  [ -f "$STATE_FILE" ] || { err "未找到状态文件：$STATE_FILE"; return 1; }
-  # 若旧 TCP 节点（VLESS / SS-2022 / Snell v6）正好使用了 API 预留的 TCP 端口，应先调整该节点，而非生成必然抢占端口的配置。
-  if jq -e --argjson p "$V2RAY_API_PORT" \
-      '.nodes[]? | select((.type | startswith("vless")) or (.type | startswith("ss2022")) or (.type | startswith("snell"))) | select((.port|tonumber) == $p)' \
-      "$STATE_FILE" >/dev/null 2>&1; then
-    err "TCP 节点（VLESS / SS-2022 / Snell v6）使用了 TCP ${V2RAY_API_PORT}，与 V2Ray API 冲突。请先将该节点改到其他端口。"
-    return 1
-  fi
-  if failover_configured && jq -e --argjson p "$FAILOVER_API_PORT" \
-      '.nodes[]? | select((.type | startswith("vless")) or (.type | startswith("ss2022")) or (.type | startswith("snell"))) | select((.port|tonumber)==$p)' "$STATE_FILE" >/dev/null; then
-    err "TCP 节点（VLESS / SS-2022 / Snell v6）占用主备切换 API 端口 ${FAILOVER_API_PORT}，请先修改该节点端口。"
-    return 1
-  fi
-  info "生成 sing-box 配置..."
-  mkdir -p "$CORE_LOG_DIR"
-  chmod 755 "$CORE_LOG_DIR"
-  if id sing-box >/dev/null 2>&1; then
-    chown sing-box:sing-box "$CORE_LOG_DIR"
-  fi
-
-  tmp="$(mktemp "${CONFIG_FILE}.tmp.${WORK_TAG}.XXXXXX")" || { err "无法创建临时配置文件。"; return 1; }
-
-  if ! jq --arg api_listen "127.0.0.1:${V2RAY_API_PORT}" --arg cert_file "$CERT_FILE" --arg key_file "$KEY_FILE" --arg cache_file "${CORE_DATA_DIR}/route-rule-cache.db" --arg failover_listen "127.0.0.1:${FAILOVER_API_PORT}" --arg ss2022_method "$SS2022_METHOD" --arg geoip_cn_url "$SS2022_GEOIP_CN_URL" --argjson snell_version "$SNELL_VERSION" --arg snell_mode "$SNELL_MODE" '
-    (.users |= map(select(.enabled != false))) as $s |
-
-    def landing_id($id):
-      first($s.landings[]? | select(.id == $id))
-      // error("引用的落地节点不存在: " + $id);
-    def relay_nodes: [$s.nodes[]? | select(.outbound_type == "landing")];
-    def failover_nodes: [relay_nodes[] | select((.backup_landing_id // "") != "")];
-    def cn_block_nodes: [$s.nodes[]? | select((.type | startswith("ss2022")) and (.block_cn == true))];
-    # 显式使用 Go HTTP 客户端直连。sing-box 1.14 在下载时会拒绝 detour 到无拨号参数的 direct 出站。
-    def rule_set_http_client: {engine:"go"};
-    def landing_ids: [relay_nodes[] | .landing_id, (.backup_landing_id // empty) | select(. != "")] | unique;
-    def policy_rule($field; $action):
-      if (($s[$field] // []) | length) == 0 then []
-      else [{domain_suffix:$s[$field]} + $action] end;
-    def set_rule($action; $rule):
-      [$s.routing_rule_sets[]? | select(.action == $action) | .tag] as $tags |
-      if ($tags|length)==0 then [] else [{rule_set:$tags} + $rule] end;
-
-    def vless_in($n):
-    {
-      "type": "vless",
-      "tag": $n.tag,
-      "listen": "::",
-      "listen_port": ($n.port | tonumber),
-      "users": ($s.users | map({"name": (.stats_key // .name), "uuid": .uuid, "flow": "xtls-rprx-vision"})),
-      "tls": {
-        "enabled": true,
-        "server_name": $s.reality_sni,
-        "reality": {
-          "enabled": true,
-          "handshake": {
-            "server": $s.reality_sni,
-            "server_port": 443
-          },
-          "private_key": $s.private_key,
-          "short_id": [
-            $s.short_id
-          ]
-        }
-      }
-    };
-
-    def tuic_in($n):
-    {
-      "type": "tuic",
-      "tag": $n.tag,
-      "listen": "::",
-      "listen_port": ($n.port | tonumber),
-      "users": ($s.users | map({"name": (.stats_key // .name), "uuid": .uuid, "password": .tuic_pass})),
-      "congestion_control": "bbr",
-      "auth_timeout": "3s",
-      "zero_rtt_handshake": false,
-      "heartbeat": "10s",
-      "tls": {
-        "enabled": true,
-        "server_name": $s.tuic_sni,
-        "alpn": [
-          "h3"
-        ],
-        "certificate_path": $cert_file,
-        "key_path": $key_file
-      }
-    };
-
-    def ss2022_in($n):
-    if (($s.ss2022_pass // "") | length) == 0 then error("缺少 SS-2022 密钥") else
-    {
-      "type": "shadowsocks",
-      "tag": $n.tag,
-      "listen": "::",
-      "listen_port": ($n.port | tonumber),
-      "method": $ss2022_method,
-      "password": $s.ss2022_pass
-    } end;
-
-    def snell_in($n):
-    (($n.psk // $s.snell_psk) // "") as $psk |
-    if ($psk | length) == 0 then error("缺少 Snell v6 PSK: " + $n.tag) else
-    {
-      "type": "snell",
-      "tag": $n.tag,
-      "listen": "::",
-      "listen_port": ($n.port | tonumber),
-      "version": $snell_version,
-      "psk": $psk,
-      "mode": $snell_mode
-    } end;
-
-    def landing_out($l):
-    if ($l.type // "vless") == "tuic" then
-      if (($l.uuid // "")|length)==0 or (($l.password // "")|length)==0 then error("TUIC 落地缺少 UUID 或密码") else
-      {type:"tuic",tag:("out-"+$l.id),server:$l.server,server_port:($l.port|tonumber),
-       uuid:$l.uuid,password:$l.password,congestion_control:($l.congestion_control // "bbr"),
-       zero_rtt_handshake:false,heartbeat:"10s",
-       tls:{enabled:true,server_name:($l.sni // $l.server),insecure:($l.insecure // false),alpn:($l.alpn // ["h3"])}}
-       + (if $l.udp_over_stream == true then {udp_over_stream:true}
-          else {udp_relay_mode:($l.udp_relay_mode // "native")} end) end
-    elif ($l.type // "vless") == "vless" then {
-      "type": "vless",
-      "tag": ("out-" + $l.id),
-      "server": $l.server,
-      "server_port": ($l.port | tonumber),
-      "uuid": ($l.uuid // $s.uuid),
-      "flow": "xtls-rprx-vision",
-      "tls": {
-        "enabled": true,
-        "server_name": ($l.sni // $s.reality_sni),
-        "utls": {
-          "enabled": true,
-          "fingerprint": ($l.fingerprint // "chrome")
-        },
-        "reality": {
-          "enabled": true,
-          "public_key": ($l.public_key // $s.public_key),
-          "short_id": ($l.short_id // $s.short_id)
-        }
-      },
-      "packet_encoding": "xudp"
-    }
-    elif ($l.type // "vless") == "socks" then
-      if (($l.username // "") == "") and (($l.password // "") != "") then error("SOCKS5 落地填写密码时缺少用户名") else
-      {type:"socks",tag:("out-"+$l.id),server:$l.server,server_port:($l.port|tonumber),version:"5"}
-      + (if (($l.username // "")|length) > 0 then {username:$l.username,password:($l.password // "")} else {} end) end
-    elif ($l.type // "vless") == "shadowsocks" then
-      if (($l.method // "")|length)==0 or (($l.method != "none") and (($l.password // "")|length)==0) then error("Shadowsocks 落地缺少加密方式或密码") else
-      {type:"shadowsocks",tag:("out-"+$l.id),server:$l.server,server_port:($l.port|tonumber),
-       method:$l.method,password:($l.password // "")} end
-    else error("落地协议不支持: " + ($l.type|tostring)) end;
-
-    {
-      "log": {
-        "level": "info",
-        "timestamp": true
-      },
-      "experimental": ({
-        "v2ray_api": {
-          "listen": $api_listen,
-          "stats": {
-            "enabled": true,
-            "users": [$s.users[] | (.stats_key // .name)],
-            "inbounds": [$s.nodes[]? | .tag],
-            "outbounds": (["direct"] + [landing_ids[] | "out-" + .] + [failover_nodes[] | "failover-" + .tag])
-          }
-        }
-      } + (if ((($s.routing_rule_sets // []) | length) > 0) or ((cn_block_nodes | length) > 0) then
-         {cache_file:{enabled:true,path:$cache_file}} else {} end)
-        + (if (failover_nodes|length)>0 then
-         {clash_api:{external_controller:$failover_listen,secret:$s.failover_secret}} else {} end)),
-      "inbounds": [
-        $s.nodes[]? |
-        if (.type | startswith("ss2022")) then
-          ss2022_in(.)
-        elif (.type | startswith("snell")) then
-          snell_in(.)
-        elif (($s.users | length) > 0) and (.type | startswith("vless")) then
-          vless_in(.)
-        elif (($s.users | length) > 0) and (.type | startswith("tuic")) then
-          tuic_in(.)
-        else
-          empty
-        end
-      ],
-      "outbounds": (
-        [
-          {
-            "type": "direct",
-            "tag": "direct"
-          }
-        ]
-        +
-        (
-          [landing_ids[] | landing_id(.) | landing_out(.)]
-          + [failover_nodes[] |
-            if .landing_id == .backup_landing_id then error("主备落地不能相同: " + .tag) else
-              {type:"selector",tag:("failover-"+.tag),
-               outbounds:[("out-"+.landing_id),("out-"+.backup_landing_id)],
-               default:("out-"+.landing_id),interrupt_exist_connections:false} end]
-        )
-      ),
-      "route": {
-        "rule_set": (
-          [ $s.routing_rule_sets[]? |
-            if (.action != "direct" and .action != "block") then error("规则集动作无效") else
-            {type:"remote",tag:.tag,format:.format,url:.url,
-             update_interval:(.update_interval // "1d"),http_client:rule_set_http_client} end ]
-          + (if (cn_block_nodes | length) > 0 then
-             [{type:"remote",tag:"geoip-cn",format:"binary",url:$geoip_cn_url,
-               update_interval:"1d",http_client:rule_set_http_client}]
-             else [] end)
-        ),
-        "rules": (
-          (if (cn_block_nodes | length) > 0 then
-           [{inbound:[cn_block_nodes[] | .tag],rule_set:["geoip-cn"],rule_set_ip_cidr_match_source:true,action:"reject"}]
-           else [] end)
-          + (if ((($s.blocked_domains//[])|length)+(($s.direct_domains//[])|length)+(($s.routing_rule_sets//[])|length))>0
-             then [{action:"sniff",timeout:"300ms"}] else [] end)
-          + policy_rule("blocked_domains"; {action:"reject"})
-          + set_rule("block"; {action:"reject"})
-          + policy_rule("direct_domains"; {action:"route",outbound:"direct"})
-          + set_rule("direct"; {action:"route",outbound:"direct"})
-          + [relay_nodes[] | {inbound:[.tag],action:"route",
-             outbound:(if (.backup_landing_id//"")!="" then "failover-"+.tag else "out-"+.landing_id end)}]
-        ),
-        "final": "direct"
-      }
-    }
-  ' "$STATE_FILE" > "$tmp"; then
-    rm -f "$tmp"
-    err "生成配置失败（jq 报错，见上方信息）。"
-    return 1
-  fi
-
-  chown root:sing-box "$tmp" 2>/dev/null || true
-  chmod 640 "$tmp"
-
-  # 先检查临时文件，通过后再原子替换正在使用的配置
-  if ! check_config_file "$tmp"; then
-    rm -f "$tmp"
-    err "配置检查未通过，未替换现有配置。"
-    return 1
-  fi
-
-  if ! mv -f "$tmp" "$CONFIG_FILE"; then
-    rm -f "$tmp"
-    err "替换配置文件失败。"
-    return 1
-  fi
-
-  ok "配置已生成：$CONFIG_FILE"
-  return 0
-}
-
-render_info() {
-  # 可选参数：用户名、输出路径。未指定时仍导出所有用户的完整节点文件。
-  local selected_user="${1:-}" out_file="${2:-$INFO_FILE}" user_label="默认用户"
-  local has_local_only=0 user_in_state=0
-  if [ "$out_file" = "$INFO_FILE" ]; then state_write_guard || return $?; fi
-  [ -f "$STATE_FILE" ] || return 1
-  jq -e '[.nodes[]? | select((.type | startswith("ss2022")) or (.type | startswith("snell")))] | length > 0' "$STATE_FILE" >/dev/null 2>&1 && has_local_only=1
-  if [ -n "$selected_user" ]; then
-    if jq -e --arg name "$selected_user" \
-      '[.users[]? | select(.enabled != false and .name == $name)] | length == 1' "$STATE_FILE" >/dev/null 2>&1; then
-      user_in_state=1
-    elif [ "$selected_user" = "myself" ] && [ "$has_local_only" -eq 1 ]; then
-      user_in_state=0
-    else
-      err "所选用户不存在或已停用：${selected_user}"
-      return 1
-    fi
-  fi
-
-  local server_ip reality_sni tuic_sni public_key private_key short_id ss2022_pass ip_version server_ip_display
-  local type tag name port protocol outbound_type landing_disp landing_port block_cn user uuid tuic_pass encoded_name encoded_secret raw_secret link
-  local default_name default_uuid default_tuic_pass out_dir tmp
-
-  state_read '.server_ip, .reality_sni, .tuic_sni, .public_key, .private_key, .short_id, (.ss2022_pass // ""), (.ip_version // "ipv4"), ([.users[] | select(.enabled != false)][0].name // ""), ([.users[] | select(.enabled != false)][0].uuid // ""), ([.users[] | select(.enabled != false)][0].tuic_pass // "")' \
-    server_ip reality_sni tuic_sni public_key private_key short_id ss2022_pass ip_version default_name default_uuid default_tuic_pass
-  if [ -n "$selected_user" ]; then
-    if [ "$user_in_state" -eq 1 ]; then
-      IFS=$'\x1f' read -r default_name default_uuid default_tuic_pass <<< "$(
-        jq -r --arg name "$selected_user" \
-          '.users[] | select(.enabled != false and .name == $name) | [.name, .uuid, .tuic_pass] | join("\u001f")' "$STATE_FILE"
-      )"
-    else
-      default_name="$selected_user"
-      default_uuid=""
-      default_tuic_pass=""
-    fi
-    user_label="用户"
-  elif [ -z "$default_name" ] && [ "$has_local_only" -eq 1 ]; then
-    default_name="myself"
-  fi
-  if is_ipv6 "$server_ip"; then
-    server_ip_display="[${server_ip}]"
-  else
-    server_ip_display="$server_ip"
-  fi
-
-  out_dir="$(dirname "$out_file")"
-  mkdir -p "$out_dir" || return 1
-  tmp="$(mktemp "${out_dir}/.sb-info.tmp.${WORK_TAG}.XXXXXX")" || return 1
-
-  {
-    cat <<INFO
-==============================
-sing-box 节点信息（按用户）
-==============================
-服务器地址: ${server_ip} (${ip_version})
-${user_label}: ${default_name:-"-"}
-UUID: ${default_uuid:-"-"}
-INFO
-    if [ -z "$selected_user" ]; then
-      printf 'REALITY PrivateKey: %s\n' "$private_key"
-    fi
-    cat <<INFO
-REALITY PublicKey: ${public_key}
-ShortID: ${short_id}
-TUIC Password: ${default_tuic_pass:-"-"}
-INFO
-    if [ -n "$ss2022_pass" ] && { [ -z "$selected_user" ] || [ "$selected_user" = "myself" ]; }; then
-      printf 'SS-2022 Method: %s\n' "$SS2022_METHOD"
-      printf 'SS-2022 Password: %s\n' "$ss2022_pass"
-    fi
-    cat <<INFO
-V2Ray API: 127.0.0.1:${V2RAY_API_PORT} (仅本机)
-配置文件: ${CONFIG_FILE}
-状态文件: ${STATE_FILE}
-节点信息: ${INFO_FILE}
-YAML配置: ${YAML_FILE}
-
-INFO
-  } > "$tmp" || { rm -f "$tmp"; return 1; }
-
-  if [ "$(jq '.nodes | length' "$STATE_FILE")" -eq 0 ]; then
-    printf '当前还没有节点。输入 ysq 后在面板中添加节点。\n' >> "$tmp"
-    chmod 600 "$tmp" && mv -f "$tmp" "$out_file" || { rm -f "$tmp"; return 1; }
-    return 0
-  fi
-
-  while IFS=$'\x1f' read -r type tag name port protocol outbound_type landing_disp landing_port block_cn user uuid tuic_pass encoded_name encoded_secret raw_secret; do
-    [ -n "$type" ] || continue
-    if [[ "$type" == vless* ]]; then
-      link="vless://${uuid}@${server_ip_display}:${port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${reality_sni}&fp=chrome&pbk=${public_key}&sid=${short_id}&type=tcp&headerType=none#${encoded_name}"
-    elif [[ "$type" == tuic* ]]; then
-      link="tuic://${uuid}:${tuic_pass}@${server_ip_display}:${port}?congestion_control=bbr&alpn=h3&sni=${tuic_sni}&allow_insecure=1#${encoded_name}"
-    elif [[ "$type" == ss2022* ]]; then
-      link="ss://${SS2022_METHOD}:${encoded_secret}@${server_ip_display}:${port}#${encoded_name}"
-    elif [[ "$type" == snell* ]]; then
-      link="snell://${encoded_secret}@${server_ip_display}:${port}?version=${SNELL_VERSION}&reuse=true&mode=${SNELL_MODE}#${encoded_name}"
-    else
-      continue
-    fi
-    {
-      echo "=============================="
-      echo "节点: ${name}"
-      echo "用户: ${user}"
-      echo "类型: $(node_type_name "$type" "$outbound_type" "$tag")"
-      echo "传输协议: ${protocol^^} / 端口: ${port}"
-      if [ "$outbound_type" = "landing" ]; then
-        echo "落地出口: ${landing_disp} (端口: ${landing_port})"
-      fi
-      if [[ "$type" == ss2022* ]]; then
-        echo "加密方式: ${SS2022_METHOD}"
-        echo "SS-2022 密钥: ${raw_secret}"
-        echo "禁CN直连: $([ "$block_cn" = "true" ] && echo "已开启（拒绝 CN 源 IP）" || echo "已关闭")"
-      elif [[ "$type" == snell* ]]; then
-        echo "Snell 版本: v${SNELL_VERSION} (mode: ${SNELL_MODE})"
-        echo "Snell PSK: ${raw_secret}"
-      else
-        echo "UUID: ${uuid}"
-        if [[ "$type" == tuic* ]]; then echo "TUIC Password: ${tuic_pass}"; fi
-      fi
-      echo "$link"
-      echo
-    } >> "$tmp"
-  done < <(jq -r --arg selected "$selected_user" '
-    . as $s |
-    $s.nodes[]? as $n |
-    (first($s.landings[]? | select(.id == ($n.landing_id // ""))) // {}) as $l |
-    if ($n.type | startswith("ss2022")) then
-      if ($selected == "" or $selected == "myself") and (($s.ss2022_pass // "") != "") then
-        [ $n.type, $n.tag, $n.name, ($n.port | tostring), ($n.protocol // "tcp+udp"),
-          ($n.outbound_type // "direct"), ($l.display // "-"), (($l.port // "-") | tostring),
-          (($n.block_cn // false) | tostring),
-          "myself", "-", "-", (($n.name + "-myself") | @uri), ($s.ss2022_pass | @uri), $s.ss2022_pass ] | join("\u001f")
-      else
-        empty
-      end
-    elif ($n.type | startswith("snell")) then
-      (($n.psk // $s.snell_psk) // "") as $psk |
-      if ($selected == "" or $selected == "myself") and ($psk != "") then
-        [ $n.type, $n.tag, $n.name, ($n.port | tostring), ($n.protocol // "tcp"),
-          ($n.outbound_type // "direct"), ($l.display // "-"), (($l.port // "-") | tostring),
-          "false",
-          "myself", "-", "-", (($n.name + "-myself") | @uri), ($psk | @uri), $psk ] | join("\u001f")
-      else
-        empty
-      end
-    else
-      ($s.users[] | select(.enabled != false) | select($selected == "" or .name == $selected)) as $u |
-      [ $n.type, $n.tag, $n.name, ($n.port | tostring), ($n.protocol // "tcp"),
-        ($n.outbound_type // "direct"), ($l.display // "-"), (($l.port // "-") | tostring),
-        "false",
-        $u.name, $u.uuid, $u.tuic_pass, (($n.name + "-" + $u.name) | @uri), "-", "-" ] | join("\u001f")
-    end
-  ' "$STATE_FILE")
-
-  chmod 600 "$tmp" && mv -f "$tmp" "$out_file" || { rm -f "$tmp"; return 1; }
-  return 0
-}
-
-render_yaml() {
-  # 可选参数：用户名、输出路径。用于按用户查看，不改变磁盘上的全量 Clash 文件。
-  local selected_user="${1:-}" out_file="${2:-$YAML_FILE}"
-  local has_local_only=0
-  if [ "$out_file" = "$YAML_FILE" ]; then state_write_guard || return $?; fi
-  [ -f "$STATE_FILE" ] || return 1
-  jq -e '[.nodes[]? | select((.type | startswith("ss2022")) or (.type | startswith("snell")))] | length > 0' "$STATE_FILE" >/dev/null 2>&1 && has_local_only=1
-  if [ -n "$selected_user" ] && ! jq -e --arg name "$selected_user" \
-    '[.users[]? | select(.enabled != false and .name == $name)] | length == 1' "$STATE_FILE" >/dev/null 2>&1; then
-    if [ "$selected_user" != "myself" ] || [ "$has_local_only" -ne 1 ]; then
-      err "所选用户不存在或已停用：${selected_user}"
-      return 1
-    fi
-  fi
-
-  local public_key short_id reality_sni tuic_sni server_ip ss2022_pass
-  local type name port user uuid tuic_pass proxy_name node_psk out_dir tmp
-  local -a names=()
-  local q_server q_uuid q_pass q_rsni q_tsni q_pbk q_sid q_ss_method q_ss_pass q_snell_psk
-
-  state_read '.public_key, .short_id, .reality_sni, .tuic_sni, .server_ip, (.ss2022_pass // "")' \
-    public_key short_id reality_sni tuic_sni server_ip ss2022_pass
-
-  q_server="$(yaml_quote "$server_ip")"
-  q_rsni="$(yaml_quote "$reality_sni")"
-  q_tsni="$(yaml_quote "$tuic_sni")"
-  q_pbk="$(yaml_quote "$public_key")"
-  q_sid="$(yaml_quote "$short_id")"
-  q_ss_method="$(yaml_quote "$SS2022_METHOD")"
-  q_ss_pass="$(yaml_quote "$ss2022_pass")"
-
-  out_dir="$(dirname "$out_file")"
-  mkdir -p "$out_dir" || return 1
-  tmp="$(mktemp "${out_dir}/.sb-yaml.tmp.${WORK_TAG}.XXXXXX")" || return 1
-
-  cat > "$tmp" <<YAML
-mixed-port: 7890
-allow-lan: false
-mode: rule
-log-level: info
-ipv6: true
-
-dns:
-  enable: true
-  listen: 0.0.0.0:1053
-  ipv6: true
-  enhanced-mode: fake-ip
-  nameserver:
-    - 223.5.5.5
-    - 119.29.29.29
-  fallback:
-    - 8.8.8.8
-    - 1.1.1.1
-
-proxies:
-YAML
-
-  # 每个用户都有自己的 UUID / TUIC Password；SS-2022 / Snell v6 仅面向本地 myself 单用户。
-  # 第一个用户的节点名保持原样，兼容已有的 Clash 代理组引用。
-  while IFS=$'\x1f' read -r type name port user uuid tuic_pass proxy_name node_psk; do
-    [ -n "$type" ] || continue
-    names+=("$proxy_name")
-    q_uuid="$(yaml_quote "$uuid")"
-    q_pass="$(yaml_quote "$tuic_pass")"
-    if [[ "$type" == vless* ]]; then
-      {
-        printf '  - name: %s\n' "$(yaml_quote "$proxy_name")"
-        cat <<YAML
-    type: vless
-    server: ${q_server}
-    port: ${port}
-    uuid: ${q_uuid}
-    network: tcp
-    udp: true
-    tls: true
-    flow: xtls-rprx-vision
-    servername: ${q_rsni}
-    client-fingerprint: chrome
-    reality-opts:
-      public-key: ${q_pbk}
-      short-id: ${q_sid}
-YAML
-      } >> "$tmp"
-    elif [[ "$type" == tuic* ]]; then
-      {
-        printf '  - name: %s\n' "$(yaml_quote "$proxy_name")"
-        cat <<YAML
-    type: tuic
-    server: ${q_server}
-    port: ${port}
-    uuid: ${q_uuid}
-    password: ${q_pass}
-    alpn:
-      - h3
-    sni: ${q_tsni}
-    skip-cert-verify: true
-    congestion-controller: bbr
-    udp-relay-mode: native
-YAML
-      } >> "$tmp"
-    elif [[ "$type" == ss2022* ]]; then
-      {
-        printf '  - name: %s\n' "$(yaml_quote "$proxy_name")"
-        cat <<YAML
-    type: ss
-    server: ${q_server}
-    port: ${port}
-    cipher: ${q_ss_method}
-    password: ${q_ss_pass}
-    udp: true
-YAML
-      } >> "$tmp"
-    elif [[ "$type" == snell* ]]; then
-      q_snell_psk="$(yaml_quote "$node_psk")"
-      {
-        printf '  - name: %s\n' "$(yaml_quote "$proxy_name")"
-        cat <<YAML
-    type: snell
-    server: ${q_server}
-    port: ${port}
-    psk: ${q_snell_psk}
-    version: ${SNELL_VERSION}
-    mode: ${SNELL_MODE}
-    udp: true
-    reuse: true
-YAML
-      } >> "$tmp"
-    fi
-  done < <(jq -r --arg selected "$selected_user" '
-    . as $s |
-    $s.nodes[]? as $n |
-    if ($n.type | startswith("ss2022")) then
-      if ($selected == "" or $selected == "myself") and (($s.ss2022_pass // "") != "") then
-        [$n.type, $n.name, ($n.port | tostring), "myself", "-", "-", $n.name, "-"] | join("\u001f")
-      else
-        empty
-      end
-    elif ($n.type | startswith("snell")) then
-      (($n.psk // $s.snell_psk) // "") as $psk |
-      if ($selected == "" or $selected == "myself") and ($psk != "") then
-        [$n.type, $n.name, ($n.port | tostring), "myself", "-", "-", $n.name, $psk] | join("\u001f")
-      else
-        empty
-      end
-    else
-      ($s.users | map(select(.enabled != false)) | to_entries[] | select($selected == "" or .value.name == $selected)) as $u |
-      [$n.type, $n.name, ($n.port | tostring), $u.value.name, $u.value.uuid, $u.value.tuic_pass,
-       (if $selected != "" or $u.key == 0 then $n.name else $n.name + "-" + $u.value.name end), "-"] | join("\u001f")
-    end
-  ' "$STATE_FILE")
-
-  if [ "${#names[@]}" -eq 0 ]; then
-    sed -i 's/^proxies:$/proxies: []/' "$tmp"
-  fi
-  cat >> "$tmp" <<YAML
-
-proxy-groups:
-  - name: PROXY
-    type: select
-    proxies:
-YAML
-
-  for name in "${names[@]}"; do
-    printf '      - %s\n' "$(yaml_quote "$name")" >> "$tmp"
-  done
-
-  cat >> "$tmp" <<YAML
-      - DIRECT
-
-rules:
-  - GEOIP,CN,DIRECT
-  - MATCH,PROXY
-YAML
-
-  chmod 600 "$tmp" && mv -f "$tmp" "$out_file" || { rm -f "$tmp"; return 1; }
-  return 0
-}
-
-# 规范化 state -> 证书 -> 配置(临时文件 + check + mv)；yaml / info 失败不阻断
-render_all() {
-  ensure_state_defaults || return 1
-  ensure_tuic_cert || return 1
-  if failover_configured; then
-    # Install all fallible helper assets before replacing the active core config.
-    install_failover_bundle || return 1
-  fi
-  render_config || return 1
-  render_yaml || warn "生成 Clash YAML 失败（不影响 sing-box 运行）。"
-  render_info || warn "生成节点信息文件失败（不影响 sing-box 运行）。"
-  return 0
-}
-
-restart_singbox() {
-  state_write_guard || return $?
-  step "重启 sing-box"
-  service_enable
-  if service_restart; then
-    ok "sing-box 已重启。"
-    return 0
-  fi
-  return 1
-}
-
-restart_and_status() {
-  restart_singbox || return 1
-  service_status
-}
-
-# 重新渲染 config.json（按 ysq-state.db）并重启；渲染失败不重启，重启失败恢复旧配置
-rerender_and_restart() {
-  local bak_conf=""
-
-  state_write_guard || return $?
-  if [ -f "$CONFIG_FILE" ]; then
-    bak_conf="$(mktemp "${CONFIG_FILE}.tmp.${WORK_TAG}.XXXXXX")" || { err "无法创建备份文件。"; return 1; }
-    if ! cp -p "$CONFIG_FILE" "$bak_conf"; then
-      rm -f "$bak_conf"
-      err "备份现有配置失败，未修改配置。"
-      return 1
-    fi
-  fi
-
-  if ! render_all; then
-    if [ -n "$bak_conf" ]; then
-      mv -f "$bak_conf" "$CONFIG_FILE" || { err "恢复配置备份失败：${bak_conf}"; return 1; }
-    else
-      rm -f "$CONFIG_FILE"
-    fi
-    err "重新渲染失败，已恢复原配置，未重启。"
-    return 1
-  fi
-
-  if ! restart_singbox; then
-    err "用新配置重启失败，正在恢复旧配置..."
-    if [ -n "$bak_conf" ]; then
-      mv -f "$bak_conf" "$CONFIG_FILE"
-      restart_singbox || warn "旧配置也启动失败，请在面板里查看状态与日志。"
-    fi
-    return 1
-  fi
-
-  [ -z "$bak_conf" ] || rm -f "$bak_conf"
-  return 0
-}
-
 restart_wizard() {
   need_state
   step "重启 sing-box"
@@ -5061,9 +4199,9 @@ restart_wizard() {
   choice="${choice:-1}"
 
   case "$choice" in
-    1) restart_and_status ;;
+    1) service_restart && service_status ;;
     2)
-      rerender_and_restart || return $?
+      apply_state --force || return $?
       service_status
       ;;
     0) return "$CANCEL_RC" ;;
@@ -5127,16 +4265,12 @@ list_nodes_table() {
 SELECTED_EXPORT_USER=""
 select_export_user() {
   need_state
-  local count pick u i has_local_only=0
+  local count pick u i
   local -a export_users=()
   SELECTED_EXPORT_USER=""
-  jq -e '[.nodes[]? | select((.type | startswith("ss2022")) or (.type | startswith("snell")))] | length > 0' "$STATE_FILE" >/dev/null 2>&1 && has_local_only=1
   while IFS= read -r u; do
     [ -n "$u" ] && export_users+=("$u")
-  done < <(jq -r --argjson has_local "$has_local_only" '
-    ([.users[]? | select(.enabled != false) | .name]) as $us |
-    (if $has_local == 1 and (($us | index("myself")) == null) then ["myself"] + $us else $us end)[]
-  ' "$STATE_FILE")
+  done < <(jq -r '.users[]? | select(.enabled != false) | .name' "$STATE_FILE")
   count="${#export_users[@]}"
   if [ "$count" -eq 0 ]; then
     warn "当前没有可查看的用户。"
@@ -5162,23 +4296,14 @@ select_export_user() {
 }
 
 show_info() {
-  local wd out
   select_export_user || return $?
-  wd="$(new_work_dir)" || return 1
-  out="${wd}/selected-node-info.txt"
-  render_info "$SELECTED_EXPORT_USER" "$out" || return 1
-  cat "$out"
+  "$SINGBOX_PLUS_BIN" config info --user "$SELECTED_EXPORT_USER"
 }
 
 show_yaml() {
-  local wd out
   select_export_user || return $?
-  wd="$(new_work_dir)" || return 1
-  out="${wd}/selected-nodes.yaml"
-  render_yaml "$SELECTED_EXPORT_USER" "$out" || return 1
-  cat "$out"
+  "$SINGBOX_PLUS_BIN" config yaml --user "$SELECTED_EXPORT_USER"
 }
-
 
 show_logs() {
   step "sing-box 运行日志"
@@ -5235,9 +4360,9 @@ print_summary() {
   step "Clash YAML"
   cat "$YAML_FILE"
   if [ "$PANEL_READY" = "1" ]; then
-    ok "输入 ysq 打开管理面板。"
+    ok "输入 sb 打开管理面板。"
   else
-    warn "未创建 ysq 快捷命令（脚本没有保存为本地文件，见上方提示）。"
+    warn "未创建 sb 快捷命令（脚本没有保存为本地文件，见上方提示）。"
   fi
 }
 
@@ -5260,7 +4385,7 @@ is_panel_script() {
   local f="${1:-}"
   [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] || return 1
   [ "$(head -c 2 "$f" 2>/dev/null)" = "#!" ] || return 1
-  grep -qE '(ysq sing-box|sing-box 管理面板)' "$f" 2>/dev/null
+  grep -qE '(sing-box 一键安装 / 管理脚本|sing-box 管理面板)' "$f" 2>/dev/null
 }
 
 # 是否指向 bash 解释器本身
@@ -5296,13 +4421,14 @@ github_raw_to_api_url() {
 
 download_script_file() {
   local url="$1" dest="$2" quiet="${3:-0}" api_url=""
+  local -a curl_opts=(--proto '=https' --tlsv1.2 -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 60)
   rm -f "$dest"
   if [ "$quiet" = "1" ]; then
-    if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 60 -o "$dest" "$url" 2>/dev/null; then
+    if curl "${curl_opts[@]}" -o "$dest" "$url" 2>/dev/null; then
       return 0
     fi
   else
-    if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 60 -o "$dest" "$url"; then
+    if curl "${curl_opts[@]}" -o "$dest" "$url"; then
       return 0
     fi
   fi
@@ -5310,7 +4436,7 @@ download_script_file() {
   rm -f "$dest"
   if api_url="$(github_raw_to_api_url "$url")"; then
     if [ "$quiet" = "1" ]; then
-      if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 60 \
+      if curl "${curl_opts[@]}" \
           -H "Accept: application/vnd.github.raw+json" \
           -H "User-Agent: singbox-panel" \
           -o "$dest" "$api_url" 2>/dev/null; then
@@ -5318,7 +4444,7 @@ download_script_file() {
       fi
     else
       warn "主地址下载失败，正在自动回退到 GitHub API（绕过 Fastly CDN）：${api_url}"
-      if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 60 \
+      if curl "${curl_opts[@]}" \
           -H "Accept: application/vnd.github.raw+json" \
           -H "User-Agent: singbox-panel" \
           -o "$dest" "$api_url"; then
@@ -5338,7 +4464,7 @@ download_script_file() {
 # 管道运行时 BASH_SOURCE[0] 为空或为 /dev/fd/N，$0 可能是 "bash"：
 # 这里既不使用 $0，也要求来源是以 #! 开头且含标识的普通文件，因此绝不会把 bash 二进制复制成脚本。
 save_self() {
-  local src="${BASH_SOURCE[0]:-}" wd tmp script_url="${SCRIPT_URL:-${YSQ_SCRIPT_URL:-$DEFAULT_SCRIPT_URL}}"
+  local src="${BASH_SOURCE[0]:-}" wd tmp script_url="${SCRIPT_URL:-$DEFAULT_SCRIPT_URL}"
 
   if [ -n "$src" ] && ! is_shell_binary "$src" && is_panel_script "$src"; then
     if ! [ "$src" -ef "$INSTALLER_FILE" ]; then
@@ -5363,8 +4489,8 @@ save_self() {
   fi
   rm -rf "$wd"
 
-  warn "当前通过管道 / 进程替换运行，没有本地脚本文件，且从 ${script_url} 下载失败，未能保存到 ${INSTALLER_FILE}，因此不会创建 ysq 快捷命令。"
-  warn "如需 ysq 命令：先把脚本保存为文件再执行（curl -fsSLo ${INSTALLER_NAME} <脚本地址> && bash ${INSTALLER_NAME}）。"
+  warn "当前通过管道 / 进程替换运行，没有本地脚本文件，且从 ${script_url} 下载失败，未能保存到 ${INSTALLER_FILE}，因此不会创建 sb 快捷命令。"
+  warn "如需 sb 命令：先把脚本保存为文件再执行（curl -fsSLo ${INSTALLER_NAME} <脚本地址> && bash ${INSTALLER_NAME}）。"
   return 1
 }
 
@@ -5389,7 +4515,7 @@ do_uninstall() {
   rm -rf "$(dirname "$FAILOVER_STATUS_FILE")"
   rm -rf "$CORE_DATA_DIR" "$CORE_LOG_DIR"
   rm -f "$INFO_FILE" "$YAML_FILE" "$PANEL_FILE"
-  rm -f "${TEST_ROOT}/usr/local/libexec/ysq-agent.py" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$AGENT_PID_FILE"
+  rm -f "${TEST_ROOT}/usr/local/libexec/singbox-agent.py" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$AGENT_PID_FILE"
 
   if [ "$keep" = "1" ]; then
     # 配置目录里除状态文件外全部删除（config.json / 证书 / 临时文件）
@@ -5445,21 +4571,64 @@ uninstall_all() {
 # 更新面板：下载新脚本 -> 校验 -> 原子替换 -> 用新脚本执行 upgrade（保留数据）
 # -------------------------
 script_version_of() {
-  sed -nE 's/^(YSQ_)?VERSION="([^"]*)"$/\2/p' "$1" 2>/dev/null | head -n 1
+  sed -nE 's/^VERSION="([^"]*)"$/\1/p' "$1" 2>/dev/null | head -n 1
 }
 
 # 新版脚本执行：沿用状态文件，刷新服务单元 / 日志裁剪，重新渲染并重启
+# Stop the single writer for the snapshot. Preserve custom paths and old bindings.
+backup_upgrade() {
+  [ -f "$STATE_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ] || return 0
+  local dir file path active=0 rc=0
+  mkdir -p "$CONFIG_DIR/backups" && chmod 700 "$CONFIG_DIR/backups" || return 1
+  dir="$(mktemp -d "$CONFIG_DIR/backups/upgrade.XXXXXXXX")" || return 1
+  if agent_service_is_active; then
+    active=1
+    agent_service_stop
+    if agent_service_is_active; then err "无法暂停 Agent，已取消升级。"; return 1; fi
+  fi
+  (
+    copy_backup() {
+      local src="$1"
+      [ -f "$src" ] || return 0
+      mkdir -p "$dir$(dirname "$src")" && cp -p "$src" "$dir$src"
+    }
+    if [ -s "$AGENT_CONFIG_FILE" ]; then
+      jq -er '.db_path, .activity_db_path // empty, .previous_ledgers[]? | if type == "object" then (.db_path,.activity_db_path // empty) else . end | select(type == "string" and startswith("/"))' "$AGENT_CONFIG_FILE" > "$dir/paths" || exit 1
+      local db
+      db="$(jq -er .db_path "$AGENT_CONFIG_FILE")" || exit 1
+      exec 8>>"$db.run.lock" || exit 1
+      flock -n 8 || exit 1
+      while IFS= read -r path; do
+        for file in "$path" "$path".bolt "$path"-wal "$path"-shm "$path".activity-*.bolt "$path".bolt.activity-*.bolt; do
+          copy_backup "$file" || exit 1
+        done
+      done < "$dir/paths"
+    fi
+    acquire_config_lock || exit 1
+    for file in "$AGENT_CONFIG_FILE" "$CONFIG_FILE" "$STATE_FILE" "$CERT_DIR"/* "$INSTALLER_FILE" "$CORE_BIN_FILE" "$SINGBOX_PLUS_BIN" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE"; do
+      copy_backup "$file" || exit 1
+    done
+  ) || rc=1
+  if [ "$active" = 1 ]; then agent_service_start || rc=1; fi
+  [ "$rc" = 0 ] || { err "升级备份或恢复 Agent 失败，请检查 $dir"; return 1; }
+  info "升级备份保存在 $dir"
+  UPGRADE_BACKUP="$dir"
+}
+
 upgrade_action() {
   need_root
   need_state
   step "更新面板"
 
-  ensure_state_defaults || die "状态文件规范化失败，请检查 ${STATE_FILE}。"
   install_deps
+  prepare_releases upgrade || return 1
+  state_write_guard || return 1
   install_singbox
-  upgrade_singbox_plus_if_outdated
+  service_enable || warn "未能自动开启 sing-box 开机自启，稍后可在面板「11) sing-box 管理 → 7) 开机自启」重试。"
   ensure_dirs
-  rerender_and_restart || die "升级后重启失败，已恢复旧配置。"
+  "$SINGBOX_PLUS_BIN" config recover || return 1
+  ensure_state_defaults || return 1
+  apply_state || die "升级未完成，请检查恢复点。"
   # 从解压目录直接执行 upgrade 时，也将已验证成功的完整新脚本安装到快捷命令位置。
   if [ -f "${BASH_SOURCE[0]}" ] && ! [ "${BASH_SOURCE[0]}" -ef "$INSTALLER_FILE" ]; then
     local install_new="${INSTALLER_FILE}.new.${WORK_TAG}"
@@ -5478,7 +4647,7 @@ update_panel_wizard() {
   need_state
   step "更新面板"
 
-  local url="${SCRIPT_URL:-${YSQ_SCRIPT_URL:-$DEFAULT_SCRIPT_URL}}"
+  local url="${SCRIPT_URL:-$DEFAULT_SCRIPT_URL}"
   local wd tmp new_ver confirm_prompt confirm_default new_file bak
 
   wd="$(new_work_dir)"
@@ -5503,13 +4672,13 @@ update_panel_wizard() {
   new_ver="$(script_version_of "$tmp")"
   info "远端面板版本：${new_ver:-未标注版本号}"
   # 本脚本是定制版本，上游原版更新会覆盖多用户管理与流量统计，阻止误更新。
-  if ! grep -q '^# YSQ_CUSTOM_MULTIUSER_STATS_41453=1$' "$tmp"; then
+  if ! grep -q '^# SINGBOX_CUSTOM_MULTIUSER_STATS_41453=1$' "$tmp"; then
     warn "远端不是带有用户管理 / V2Ray 统计的定制版，已拒绝覆盖当前面板。"
     info "如需更新，请将带相同定制功能的新脚本发布到你控制的地址，并设置 SCRIPT_URL。"
     return 1
   fi
 
-  if ! grep -q '^# YSQ_CENTRAL_MANAGEMENT_V1=1$' "$tmp"; then
+  if ! grep -q '^# SINGBOX_CENTRAL_MANAGEMENT_V1=1$' "$tmp"; then
     warn "远端缺少本版中控兼容标识，已拒绝旧版本覆盖。"
     info "请将本版完整脚本发布至自己的更新地址，并设置 SCRIPT_URL。"
     return 1
@@ -5528,27 +4697,9 @@ update_panel_wizard() {
     return "$CANCEL_RC"
   fi
 
-  flush_legacy_agent_if_needed
-  state_write_guard || return $?
-  # 先写同目录临时文件再 mv：原子替换；当前正在运行的旧脚本仍持有旧 inode，不会被改乱
-  new_file="${INSTALLER_FILE}.new.$$"
-  bak="${INSTALLER_FILE}.bak"
-  install -m 755 "$tmp" "$new_file"
-  if [ -f "$INSTALLER_FILE" ]; then
-    cp -p "$INSTALLER_FILE" "$bak"
-  fi
-  mv -f "$new_file" "$INSTALLER_FILE"
-  rm -rf "$wd"
-  install_panel_wrapper
-
-  info "正在用新脚本应用升级..."
-  if ! bash "$INSTALLER_FILE" upgrade; then
-    err "新脚本的升级步骤失败，正在恢复旧脚本..."
-    if [ -f "$bak" ]; then
-      mv -f "$bak" "$INSTALLER_FILE"
-    fi
-    return 1
-  fi
+  bak="$INSTALLER_FILE.bak"
+  info "正在用候选脚本执行升级，验证通过后才替换当前面板。"
+  bash "$tmp" upgrade || { err "面板升级未完成，请检查升级备份。"; return 1; }
 
   ok "面板已更新（${VERSION} -> ${new_ver:-新版}），节点数据已保留。旧脚本备份在 ${bak}。"
   return "$RESTART_PANEL_RC"
@@ -5600,6 +4751,105 @@ act() {
   return 0
 }
 
+print_autostart_line() {
+  local label="$1" unit="$2" sys_file="$3" orc_file="$4" boot_str="未开启" respawn_str="未配置"
+  if is_named_service_enabled "$unit"; then
+    boot_str="${C_GREEN}● 已开启${C_RESET}"
+  else
+    boot_str="${C_YELLOW}○ 未开启${C_RESET}"
+  fi
+  if is_named_service_autorespawn "$sys_file" "$orc_file"; then
+    respawn_str="${C_GREEN}● 已启用${C_RESET}"
+  else
+    respawn_str="${C_YELLOW}○ 未启用${C_RESET}"
+  fi
+  echo -e "  ${label}: 开机自启 ${boot_str}  |  崩溃自动拉起 ${respawn_str}"
+}
+
+autostart_enable_all() {
+  if [ "$SERVICE_MANAGER" = "none" ]; then
+    err "未检测到 systemd 或 OpenRC，无法自动配置开机自启与崩溃自动拉起。"
+    return 1
+  fi
+  ensure_singbox_service
+  if ! service_enable; then
+    err "开启 sing-box 开机自启失败，请检查 ${SERVICE_MANAGER} 状态。"
+    return 1
+  fi
+  if [ -f "$STATE_FILE" ] && failover_configured; then
+    install_failover_bundle || { err "配置 singbox-failover 服务失败。"; return 1; }
+    enable_named_service singbox-failover || warn "开启 singbox-failover 开机自启失败。"
+  fi
+  if [ -s "$AGENT_CONFIG_FILE" ] && agent_binding_present; then
+    install_agent_service || { err "配置 singbox-agent 服务失败。"; return 1; }
+    enable_named_service singbox-agent || warn "开启 singbox-agent 开机自启失败。"
+  fi
+  ok "已配置并开启开机自启与崩溃自动拉起（${SERVICE_MANAGER}）。"
+  info "如需立即让新服务单元的崩溃拉起策略生效，请重启对应服务（重启 sing-box 会短暂断开连接）。"
+}
+
+autostart_disable_all() {
+  if [ "$SERVICE_MANAGER" = "none" ]; then
+    warn "未检测到 systemd 或 OpenRC，无需关闭。"
+    return 0
+  fi
+  if ! service_disable; then
+    err "关闭 sing-box 开机自启失败，请检查 ${SERVICE_MANAGER} 状态。"
+    return 1
+  fi
+  if [ -f "$FAILOVER_SYSTEMD_FILE" ] || [ -f "$FAILOVER_OPENRC_FILE" ] || is_named_service_enabled singbox-failover; then
+    disable_named_service singbox-failover || warn "关闭 singbox-failover 开机自启失败。"
+  fi
+  if [ -f "$AGENT_SYSTEMD_FILE" ] || [ -f "$AGENT_OPENRC_FILE" ] || is_named_service_enabled singbox-agent; then
+    disable_named_service singbox-agent || warn "关闭 singbox-agent 开机自启失败。"
+  fi
+  ok "已关闭开机自启（当前正在运行的服务不会被停止）。"
+}
+
+autostart_wizard() {
+  local choice
+  step "开机自启与崩溃自动拉起"
+  echo "进程管理器: ${SERVICE_MANAGER}"
+  if [ "$SERVICE_MANAGER" = "none" ]; then
+    warn "当前环境未检测到 systemd / OpenRC（常见于极简容器），无法配置开机自启与崩溃自动拉起。"
+    return 1
+  fi
+  echo
+  print_autostart_line "sing-box" "sing-box" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE"
+  if [ -f "$STATE_FILE" ] && failover_configured; then
+    print_autostart_line "singbox-failover" "singbox-failover" "$FAILOVER_SYSTEMD_FILE" "$FAILOVER_OPENRC_FILE"
+  fi
+  if [ -s "$AGENT_CONFIG_FILE" ] && agent_binding_present; then
+    print_autostart_line "singbox-agent" "singbox-agent" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE"
+  fi
+  echo
+  echo "1) 一键配置并开启开机自启（含崩溃自动拉起）"
+  echo "2) 关闭开机自启"
+  echo "0) 返回"
+  read_line "请选择: " choice
+  case "$choice" in
+    1) autostart_enable_all ;;
+    2) autostart_disable_all ;;
+    0) return "$CANCEL_RC" ;;
+    *) warn "输入错误。"; return 1 ;;
+  esac
+}
+
+stop_singbox_wizard() {
+  step "关闭 sing-box"
+  if ! is_singbox_running; then
+    info "sing-box 当前未运行。"
+    return "$CANCEL_RC"
+  fi
+  confirm_or_cancel "关闭后所有节点连接将断开，确认关闭 sing-box？输入 y 确认: " n "已取消关闭。" || return $?
+  service_stop || return $?
+  if is_singbox_running; then
+    warn "sing-box 似乎仍在运行，请检查日志或进程状态。"
+    return 1
+  fi
+  ok "sing-box 已关闭。如需重新启动，请选择「重启 sing-box」。"
+}
+
 singbox_management_menu() {
   local choice
   while true; do
@@ -5611,19 +4861,23 @@ singbox_management_menu() {
     echo
     echo "1) 查看 sing-box 日志"
     echo "2) 重启 sing-box"
-    echo "3) 刷新配置 IP"
-    echo "4) 更新 sing-box 内核"
-    echo "5) 更新面板"
-    echo "6) 卸载 sing-box"
+    echo "3) 关闭 sing-box"
+    echo "4) 刷新配置 IP"
+    echo "5) 更新 sing-box 内核"
+    echo "6) 更新面板"
+    echo "7) 开机自启（含崩溃拉起）"
+    echo "8) 卸载 sing-box"
     echo "0) 返回"
     read_line "请输入选项: " choice
     case "$choice" in
       1) act show_logs ;;
       2) act restart_wizard ;;
-      3) act refresh_ip_wizard ;;
-      4) act update_core_wizard ;;
-      5) act update_panel_wizard ;;
-      6) act uninstall_all ;;
+      3) act stop_singbox_wizard ;;
+      4) act refresh_ip_wizard ;;
+      5) act update_core_wizard ;;
+      6) act update_panel_wizard ;;
+      7) act autostart_wizard ;;
+      8) act uninstall_all ;;
       0) return 0 ;;
       *) warn "输入错误。" ;;
     esac
@@ -5633,7 +4887,7 @@ singbox_management_menu() {
 panel_menu() {
   need_root
   need_state
-  ( acquire_config_lock && ensure_state_defaults ) || die "状态文件规范化失败，请检查 ${STATE_FILE}。"
+  ( acquire_config_lock && "$SINGBOX_PLUS_BIN" config recover && ensure_state_defaults ) || die "状态文件规范化失败，请检查 ${STATE_FILE}。"
 
   local choice
 
@@ -5738,10 +4992,13 @@ install_wizard() {
   validate_cli_ports
 
   install_deps
+  prepare_releases install || return 1
+  state_write_guard || return 1
   install_singbox
+  service_enable || warn "未能自动开启 sing-box 开机自启，稍后可在面板「11) sing-box 管理 → 7) 开机自启」重试。"
   ensure_dirs
 
-  # 已有状态文件：有效就沿用（不覆盖），无效则改名备份后当作全新安装
+  # 已有状态文件无效时停止，避免误生成新身份。
   # 修改前先留一份 .prev，渲染 / 启动失败时恢复
   local prev="${STATE_FILE}.prev.${WORK_TAG}" bad
   if [ -f "$STATE_FILE" ]; then
@@ -5753,11 +5010,9 @@ install_wizard() {
       ensure_state_defaults || die "状态文件规范化失败，请检查 ${STATE_FILE}。"
       refresh_ip_if_changed
     else
-      bad="${STATE_FILE}.invalid.$(date +%Y%m%d%H%M%S)"
-      mv -f "$STATE_FILE" "$bad"
+      INSTALL_PREV_FILE=""
       rm -f "$prev"
-      warn "已有的状态文件无效（不是合法 JSON 或缺少必需字段），已改名备份为 ${bad}，将按全新安装处理。"
-      create_state_file
+      die "原状态无法验证，请恢复备份，未替换用户或密钥。"
     fi
   else
     create_state_file
@@ -5765,22 +5020,13 @@ install_wizard() {
 
   choose_initial_nodes
 
-  if ! render_all; then
-    if [ -f "$prev" ]; then
-      mv -f "$prev" "$STATE_FILE"
-      warn "已恢复安装前的状态文件。"
-    fi
-    die "配置生成失败，安装中止。"
+  if ! apply_state; then
+    INSTALL_PREV_FILE=""
+    rm -f "$prev"
+    die "安装未完成，已保留原配置和升级备份。"
   fi
 
-  if ! restart_singbox; then
-    if [ -f "$prev" ]; then
-      mv -f "$prev" "$STATE_FILE"
-      warn "已恢复安装前的状态文件（配置文件请在 ysq 面板里选「sing-box 管理 → 重启 sing-box → 重新渲染后重启」重新生成）。"
-    fi
-    die "sing-box 启动失败，请根据上方日志排查。"
-  fi
-
+  INSTALL_PREV_FILE=""
   rm -f "$prev"
   if save_self; then
     install_panel_wrapper
@@ -5802,14 +5048,21 @@ install_failover_bundle() {
   wd="$(new_work_dir)" || return 1
   mkdir -p "$(dirname "$FAILOVER_STATUS_FILE")" || return 1
   chmod 700 "$(dirname "$FAILOVER_STATUS_FILE")" || return 1
-  rm -f "${TEST_ROOT}/usr/local/libexec/ysq-failover.py"
+  rm -f "${TEST_ROOT}/usr/local/libexec/singbox-failover.py"
   case "$SERVICE_MANAGER" in
     systemd)
+      local unit_limit="" service_limit=""
+      if systemd_uses_unit_start_limit; then
+        unit_limit="StartLimitIntervalSec=0"
+      else
+        service_limit="StartLimitInterval=0"
+      fi
       cat > "$wd/unit" <<EOF
 [Unit]
 Description=sing-box preferred landing failover monitor
 After=network-online.target sing-box.service
 Wants=network-online.target
+${unit_limit}
 [Service]
 Type=simple
 User=root
@@ -5817,6 +5070,7 @@ UMask=0077
 ExecStart=${SINGBOX_PLUS_BIN} failover --config ${CONFIG_FILE} --status ${FAILOVER_STATUS_FILE}
 Restart=on-failure
 RestartSec=5s
+${service_limit}
 TimeoutStopSec=15s
 NoNewPrivileges=true
 [Install]
@@ -5832,9 +5086,9 @@ EOF
       cat > "$wd/unit" <<EOF
 #!/sbin/openrc-run
 description="sing-box preferred landing failover monitor"
+$(emit_openrc_supervisor)
 command="${SINGBOX_PLUS_BIN}"
 command_args="failover --config ${CONFIG_FILE} --status ${FAILOVER_STATUS_FILE}"
-command_background="yes"
 pidfile="${FAILOVER_PID_FILE}"
 output_log="/dev/null"
 error_log="/dev/null"
@@ -5856,8 +5110,8 @@ EOF
 
 stop_failover_service() {
   case "$SERVICE_MANAGER" in
-    systemd) systemctl disable --now ysq-failover >/dev/null 2>&1 || true ;;
-    openrc) rc-service ysq-failover stop >/dev/null 2>&1 || true; rc-update del ysq-failover default >/dev/null 2>&1 || true ;;
+    systemd) systemctl disable --now singbox-failover >/dev/null 2>&1 || true ;;
+    openrc) rc-service singbox-failover stop >/dev/null 2>&1 || true; rc-update del singbox-failover default >/dev/null 2>&1 || true ;;
     none)
       if [ -f "$FAILOVER_PID_FILE" ]; then
         local pid cmdline=""
@@ -5870,7 +5124,7 @@ stop_failover_service() {
               cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
             fi
             if { [[ "$cmdline" == *"$SINGBOX_PLUS_BIN"* ]] && [[ "$cmdline" == *failover* ]]; } \
-                || [[ "$cmdline" == *ysq-failover.py* ]]; then
+                || [[ "$cmdline" == *singbox-failover.py* ]]; then
               kill "$pid" 2>/dev/null || true
               for _ in $(seq 1 15); do
                 kill -0 "$pid" 2>/dev/null || break
@@ -5879,7 +5133,7 @@ stop_failover_service() {
               if [ -r "/proc/${pid}/cmdline" ]; then
                 cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
                 if { [[ "$cmdline" == *"$SINGBOX_PLUS_BIN"* ]] && [[ "$cmdline" == *failover* ]]; } \
-                    || [[ "$cmdline" == *ysq-failover.py* ]]; then
+                    || [[ "$cmdline" == *singbox-failover.py* ]]; then
                   kill -9 "$pid" 2>/dev/null || true
                 fi
               fi
@@ -5899,8 +5153,8 @@ sync_failover_service() {
     return 0
   fi
   case "$SERVICE_MANAGER" in
-    systemd) systemctl enable ysq-failover >/dev/null 2>&1; systemctl restart ysq-failover 9>&- ;;
-    openrc) rc-update add ysq-failover default >/dev/null 2>&1; rc-service ysq-failover restart 9>&- ;;
+    systemd) systemctl enable singbox-failover >/dev/null 2>&1; systemctl restart singbox-failover 9>&- ;;
+    openrc) rc-update add singbox-failover default >/dev/null 2>&1; rc-service singbox-failover restart 9>&- ;;
     none)
       stop_failover_service
       ensure_singbox_plus || return 1
@@ -5937,7 +5191,7 @@ ensure_config_lock_tool() {
 }
 
 acquire_config_lock() {
-  local inherited="${CONFIG_LOCK_FD:-${YSQ_CONFIG_LOCK_FD:-}}" inherited_path="${CONFIG_LOCK_PATH:-${YSQ_CONFIG_LOCK_PATH:-}}" timeout="${LOCK_TIMEOUT:-${YSQ_LOCK_TIMEOUT:-30}}"
+  local inherited="${CONFIG_LOCK_FD:-}" inherited_path="${CONFIG_LOCK_PATH:-}" timeout="${LOCK_TIMEOUT:-30}"
   local ticks=0 max_ticks message rc inherited_fd=false
   # BusyBox flock lacks -w. Use the common -n operation, preserving a bounded
   # wait instead of confusing an unsupported option with lock contention.
@@ -5954,6 +5208,7 @@ acquire_config_lock() {
   fi
   if [ "$inherited_fd" != true ]; then
     mkdir -p "$(dirname "$CONFIG_LOCK_FILE")" || { err "无法创建配置锁目录。"; return 1; }
+    if [ -L "$CONFIG_LOCK_FILE" ]; then err "配置锁不能为符号链接：$CONFIG_LOCK_FILE"; return 1; fi
     if ! exec 9>>"$CONFIG_LOCK_FILE"; then err "无法打开配置锁文件。"; return 1; fi
     if ! chmod 600 "$CONFIG_LOCK_FILE"; then exec 9>&-; err "无法设置配置锁权限。"; return 1; fi
   fi
@@ -5984,30 +5239,36 @@ acquire_config_lock() {
 
 release_config_lock() {
   exec 9>&- 2>/dev/null || true
-  unset CONFIG_LOCK_FD CONFIG_LOCK_PATH YSQ_CONFIG_LOCK_FD YSQ_CONFIG_LOCK_PATH
+  unset CONFIG_LOCK_FD CONFIG_LOCK_PATH
   ACTION_WRITE_LOCKED=0
 }
 
+agent_cli() {
+  "$SINGBOX_PLUS_BIN" agent --config "$AGENT_CONFIG_FILE" "$@" 9>&-
+}
+
 agent_binding_present() {
-  if [ -s "$AGENT_CONFIG_FILE" ] && jq -e '
-      (.detached != true) and
-      (((.node_id // "") | length) > 0 or ((.registration_id // "") | length) > 0)
-    ' "$AGENT_CONFIG_FILE" >/dev/null 2>&1; then
-    return 0
-  fi
-  [ -s "$STATE_FILE" ] && jq -e '.management.mode == "managed" or .management.mode == "pending"' \
-    "$STATE_FILE" >/dev/null 2>&1
+  local snapshot
+  [ -s "$STATE_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ] || return 1
+  snapshot="$(agent_cli status)" || return 2
+  jq -e '.editable != true' <<<"$snapshot" >/dev/null
 }
 
 require_local_user_management() {
-  if agent_binding_present; then
+  local rc=0
+  agent_binding_present || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    err "无法读取管理状态，暂不允许修改本机用户。"
+    return 1
+  fi
+  if [ "$rc" -eq 0 ]; then
     err "本机用户已由中控托管，请在中控网页管理用户；解绑后恢复本机编辑。"
     return 1
   fi
 }
 
 flush_agent_traffic() {
-  [ "${SKIP_AGENT_FLUSH:-${YSQ_SKIP_AGENT_FLUSH:-0}}" != "1" ] || return 0
+  [ "${SKIP_AGENT_FLUSH:-0}" != "1" ] || return 0
   [ -s "$AGENT_CONFIG_FILE" ] && [ -x "$SINGBOX_PLUS_BIN" ] || return 0
   if ! "$SINGBOX_PLUS_BIN" agent --config "$AGENT_CONFIG_FILE" --timeout 8s sample-once 9>&- >/dev/null 2>&1; then
     warn "停止前流量采样未成功，继续服务操作；最后一个采样间隔可能存在统计缺口。"
@@ -6020,11 +5281,18 @@ install_agent_service() {
   wd="$(new_work_dir)"
   case "$SERVICE_MANAGER" in
     systemd)
+      local unit_limit="" service_limit=""
+      if systemd_uses_unit_start_limit; then
+        unit_limit="StartLimitIntervalSec=0"
+      else
+        service_limit="StartLimitInterval=0"
+      fi
       cat > "$wd/agent-unit" <<EOF
 [Unit]
 Description=sing-box HTTPS center agent
 After=network-online.target sing-box.service
 Wants=network-online.target
+${unit_limit}
 
 [Service]
 Type=simple
@@ -6034,6 +5302,7 @@ UMask=0077
 ExecStart=${SINGBOX_PLUS_BIN} agent --config ${AGENT_CONFIG_FILE} run
 Restart=on-failure
 RestartSec=5s
+${service_limit}
 TimeoutStopSec=135s
 NoNewPrivileges=true
 
@@ -6049,9 +5318,9 @@ EOF
       cat > "$wd/agent-unit" <<EOF
 #!/sbin/openrc-run
 description="sing-box HTTPS center agent"
+$(emit_openrc_supervisor)
 command="${SINGBOX_PLUS_BIN}"
 command_args="agent --config ${AGENT_CONFIG_FILE} run"
-command_background="yes"
 pidfile="${AGENT_PID_FILE}"
 output_log="${AGENT_DATA_DIR}/agent.log"
 error_log="${AGENT_DATA_DIR}/agent.log"
@@ -6071,8 +5340,8 @@ EOF
   rm -rf "$wd"
 }
 
-LEGACY_AGENT_FLUSHED="${LEGACY_AGENT_FLUSHED:-${YSQ_LEGACY_AGENT_FLUSHED:-0}}"
-LEGACY_AGENT_SYNC_OK="${LEGACY_AGENT_SYNC_OK:-${YSQ_LEGACY_AGENT_SYNC_OK:-0}}"
+LEGACY_AGENT_FLUSHED="${LEGACY_AGENT_FLUSHED:-0}"
+LEGACY_AGENT_SYNC_OK="${LEGACY_AGENT_SYNC_OK:-0}"
 
 config_lock_currently_held() {
   [ -f "$CONFIG_LOCK_FILE" ] || return 1
@@ -6084,12 +5353,12 @@ config_lock_currently_held() {
 }
 
 flush_legacy_agent_if_needed() {
-  local legacy_agent="${TEST_ROOT}/usr/local/libexec/ysq-agent.py"
+  local legacy_agent="${TEST_ROOT}/usr/local/libexec/singbox-agent.py"
   local sync_rc=0
   [ "$LEGACY_AGENT_FLUSHED" != "1" ] || return 0
   [ -f "$legacy_agent" ] && command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 \
     && [ -s "$AGENT_CONFIG_FILE" ] && agent_binding_present || return 0
-  if [ "${CONFIG_LOCK_FD:-${YSQ_CONFIG_LOCK_FD:-}}" = "9" ] || config_lock_currently_held; then
+  if [ "${CONFIG_LOCK_FD:-}" = "9" ] || config_lock_currently_held; then
     warn "当前已有进程持有配置锁，已跳过旧版 Python Agent 切换前同步以避免死锁。"
     warn "旧版脚本 ${legacy_agent} 与 SQLite 数据库（${AGENT_DATA_DIR}）已保留；升级结束后可执行以下命令补报并清理："
     warn "  python3 ${legacy_agent} --config ${AGENT_CONFIG_FILE} sync-once && rm -f ${legacy_agent}"
@@ -6119,7 +5388,7 @@ flush_legacy_agent_if_needed() {
 }
 
 install_agent_bundle() {
-  local legacy_agent="${TEST_ROOT}/usr/local/libexec/ysq-agent.py"
+  local legacy_agent="${TEST_ROOT}/usr/local/libexec/singbox-agent.py"
   local had_bound_legacy=0
   ensure_singbox_plus || return 1
   mkdir -p "$(dirname "$AGENT_CONFIG_FILE")" "$AGENT_DATA_DIR"
@@ -6142,8 +5411,8 @@ install_agent_bundle() {
 
 agent_service_is_active() {
   case "$SERVICE_MANAGER" in
-    systemd) systemctl is-active --quiet ysq-agent 2>/dev/null ;;
-    openrc) rc-service ysq-agent status >/dev/null 2>&1 ;;
+    systemd) systemctl is-active --quiet singbox-agent 2>/dev/null ;;
+    openrc) rc-service singbox-agent status >/dev/null 2>&1 ;;
     test) [ -f "$AGENT_DATA_DIR/test-running" ] ;;
     *) return 1 ;;
   esac
@@ -6151,8 +5420,8 @@ agent_service_is_active() {
 
 agent_service_stop() {
   case "$SERVICE_MANAGER" in
-    systemd) systemctl stop ysq-agent 2>/dev/null || true ;;
-    openrc) rc-service ysq-agent stop 2>/dev/null || true ;;
+    systemd) systemctl stop singbox-agent 2>/dev/null || true ;;
+    openrc) rc-service singbox-agent stop 2>/dev/null || true ;;
     test) rm -f "$AGENT_DATA_DIR/test-running" ;;
   esac
 }
@@ -6160,12 +5429,12 @@ agent_service_stop() {
 agent_service_start() {
   case "$SERVICE_MANAGER" in
     systemd)
-      systemctl enable ysq-agent >/dev/null 2>&1 || true
-      systemctl restart ysq-agent 9>&-
+      systemctl enable singbox-agent >/dev/null 2>&1 || true
+      systemctl restart singbox-agent 9>&-
       ;;
     openrc)
-      rc-update add ysq-agent default >/dev/null 2>&1 || true
-      rc-service ysq-agent restart 9>&-
+      rc-update add singbox-agent default >/dev/null 2>&1 || true
+      rc-service singbox-agent restart 9>&-
       ;;
     test) : > "$AGENT_DATA_DIR/test-running" ;;
     *) return 1 ;;
@@ -6175,8 +5444,8 @@ agent_service_start() {
 agent_service_disable() {
   agent_service_stop
   case "$SERVICE_MANAGER" in
-    systemd) systemctl disable ysq-agent >/dev/null 2>&1 || true ;;
-    openrc) rc-update del ysq-agent default >/dev/null 2>&1 || true ;;
+    systemd) systemctl disable singbox-agent >/dev/null 2>&1 || true ;;
+    openrc) rc-update del singbox-agent default >/dev/null 2>&1 || true ;;
   esac
 }
 
@@ -6198,328 +5467,138 @@ valid_agent_join_code() {
 
 agent_join_wizard() {
   need_state
-  local retrying_register=0
-  if agent_binding_present; then
-    if [ -s "$AGENT_CONFIG_FILE" ] && jq -e '
-        (.detached != true) and (.node_id == null) and (.status == "registering")
-      ' "$AGENT_CONFIG_FILE" >/dev/null 2>&1; then
-      retrying_register=1
-      info "上一次连接尚未成功，可重新粘贴连接信息；将保留注册身份继续尝试。"
-    else
-      warn "本机已经绑定中控。可查看详细状态，或先解除绑定后再连接。"
+  local action="$1" line url code res key chosen name center choices='{}' was=0
+  local -a flags=()
+  if [ "$action" = "rebind" ]; then action=join; flags+=(--rebind); fi
+  if [ "$action" = "change-url" ]; then
+    info "请在原中控的此服务器卡片生成改址接入码。验证失败将保留旧地址。"
+  fi
+  read_line "粘贴 HTTPS地址|一次性接入码，回车取消: " line
+  [ -n "$line" ] || return "$CANCEL_RC"
+  [[ "$line" == https://*'|'* ]] || { err "连接信息格式错误。"; return 1; }
+  url="$(trim "${line%%|*}")"
+  code="$(trim "${line#*|}")"
+  valid_agent_join_code "$code" || { err "接入码格式不正确。"; return 1; }
+  if [ "$action" = join ]; then
+    install_agent_bundle || return 1
+    if agent_service_is_active; then was=1; agent_service_stop; fi
+  fi
+  _restore_agent_if_stopped() {
+    if [ "$was" = 1 ]; then agent_service_start || true; fi
+  }
+  while true; do
+    if ! res="$(printf '%s\n' "$code" | agent_cli "$action" --url="$url" --code-stdin --choices="$choices" "${flags[@]}")"; then
+      _restore_agent_if_stopped
+      warn "操作未完成。请核对地址与接入码，已提交的接入将先查询原请求。"
       return 1
     fi
+    [ "$(jq -r .status <<<"$res")" = conflict ] || break
+    while IFS='|' read -r key center <&3; do
+      warn "用户 $key 与中控凭据冲突。"
+      [ -z "$center" ] || echo "1) 使用中控账户 $center 的凭据和配额，旧客户端可能需更新"
+      echo "2) 保留本机 UUID 和 TUIC 密码，改名新建独立用户，配额独立"
+      read_line "选择（0 取消）: " chosen
+      case "$chosen" in
+        1) [ -n "$center" ] || { _restore_agent_if_stopped; return "$CANCEL_RC"; }; chosen=center ;;
+        2) read_line "新用户名: " name; valid_user_name "$name" || { _restore_agent_if_stopped; return 1; }; chosen="rename:$name" ;;
+        *) _restore_agent_if_stopped; return "$CANCEL_RC" ;;
+      esac
+      choices="$(jq -c --arg k "$key" --arg v "$chosen" '.[$k]=$v' <<<"$choices")"
+    done 3< <(jq -r '.conflicts[] | [.name,.center] | join("|")' <<<"$res")
+  done
+  if [ "$action" = join ]; then
+    agent_service_start || { err "已注册，请启动 Agent 完成首次同步。"; return 1; }
+    ok "已注册。核心确认生效后，中控将发布订阅。"
+  else
+    ok "原绑定已通过验证，新地址已保存。"
   fi
-  local line url code
-  step "HTTPS 连接中控"
-  echo "请从中控网页复制完整连接信息，一次粘贴并回车。"
-  echo "格式：https://panel.eulmo.com|一次性接入码"
-  read_line "连接信息: " line
-  line="$(trim "$line")"
-  [ -n "$line" ] || return "$CANCEL_RC"
-  case "$line" in
-    *'|'*) url="${line%%|*}"; code="${line#*|}" ;;
-    *) err "格式错误：请粘贴中控网页生成的整句（HTTPS 地址|接入码）。"; return 1 ;;
-  esac
-  url="$(trim "$url")"
-  code="$(trim "$code")"
-  case "$url" in https://*) ;; *) err "中控地址必须使用 HTTPS。"; return 1 ;; esac
-  if ! valid_agent_join_code "$code"; then
-    err "接入码格式不正确，请重新从中控网页复制完整连接信息。"
-    return 1
-  fi
-  flush_legacy_agent_if_needed
-  ( acquire_config_lock && install_agent_bundle ) || return 1
-  if [ "$retrying_register" -eq 1 ]; then
-    # 先停掉后台重试中的 ysq-agent，避免其持有 .sync.lock 导致 join 锁竞争失败
-    agent_service_stop
-  fi
-  # Agent joins without holding the config lock; it reads local inventory.
-  if ! "$SINGBOX_PLUS_BIN" agent --config "$AGENT_CONFIG_FILE" join \
-    --url="$url" --code="$code" --script="$INSTALLER_FILE" >/dev/null; then
-    if agent_binding_present; then
-      agent_service_start || true
-      warn "注册身份已在本机保存。如果是暂时的网络错误，Agent 会后台自动重试；请查看详细状态。"
-    fi
-    return 1
-  fi
-  agent_service_start || { err "中控已注册，但 Agent 服务未能启动；请查看详细状态。"; return 1; }
-  ok "接入成功！原有用户已自动导入中控，节点将自动同步用户配置与流量。"
-  info "无需在中控网页再次批准，也无需手动触发同步。"
 }
 
 agent_status_wizard() {
-  step "中控详细状态"
-  if [ ! -s "$AGENT_CONFIG_FILE" ] || [ ! -x "$SINGBOX_PLUS_BIN" ]; then
-    if agent_binding_present; then
-      warn "运行模式：中控托管（异常：缺少 Agent 配置文件或 singbox-plus 组件）"
-      warn "本机状态文件仍处于中控托管模式；如无法恢复 Agent 配置，请使用选项 3「解除中控绑定」强制恢复单机模式。"
-      return 0
-    fi
-    info "运行模式：单机模式（未连接中控）"
-    info "用户配置：在本机 ysq 菜单管理"
-    return 0
-  fi
-  local status mode center node_id revision last_sync last_sample pending rows
-  local sync_error apply_error sample_error running text last_sync_display last_sample_display
-  status="$("$SINGBOX_PLUS_BIN" agent --config "$AGENT_CONFIG_FILE" status)" || {
-    err "无法读取 Agent 状态，请检查 ysq-agent 服务日志。"
-    return 1
-  }
-  IFS=$'\x1f' read -r center node_id mode revision last_sync last_sample pending rows sync_error apply_error sample_error running < <(
-    jq -r '
-      def clean: tostring | gsub("[\\r\\n\\u001f]+"; " ");
-      [
-        (.center_url // "-" | clean),
-        (.node_id // "-" | clean),
-        (.status // "unknown" | clean),
-        ((.applied_revision // 0) | tostring),
-        ((.last_sync_at // 0) | tostring),
-        ((.last_sample_at // 0) | tostring),
-        ((.pending_batches // 0) | tostring),
-        ((.unpackaged_rows // 0) | tostring),
-        (.sync_error // "" | clean),
-        (.apply_error // "" | clean),
-        (.collector_error // "" | clean),
-        ((.service_running // false) | tostring)
-      ] | join("\u001f")
-    ' <<<"$status"
-  )
-  last_sync_display="尚未成功同步"
-  last_sample_display="尚未成功采样"
-  if [[ "$last_sync" =~ ^[0-9]+$ ]] && [ "$last_sync" -gt 0 ]; then
-    last_sync_display="$(date -d "@$last_sync" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$last_sync")"
-  fi
-  if [[ "$last_sample" =~ ^[0-9]+$ ]] && [ "$last_sample" -gt 0 ]; then
-    last_sample_display="$(date -d "@$last_sample" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$last_sample")"
-  fi
-  case "$mode" in
-    active) text="已连接（中控托管）" ;;
-    pending|registering) text="正在接入（后台自动重试）" ;;
-    detached) text="已解绑（单机模式）" ;;
-    *) text="异常（${mode}）" ;;
-  esac
-  echo "运行模式    : ${text}"
-  echo "中控地址    : ${center}"
-  echo "服务器 ID   : ${node_id}"
-  local agent_live=0 now_ts
-  case "$SERVICE_MANAGER" in
-    systemd) if systemctl is-active --quiet ysq-agent 2>/dev/null; then agent_live=1; fi ;;
-    openrc) if rc-service ysq-agent status >/dev/null 2>&1; then agent_live=1; fi ;;
-    test) if [ -f "$AGENT_DATA_DIR/test-running" ]; then agent_live=1; fi ;;
-  esac
-  if [ "$agent_live" -eq 1 ]; then
-    echo "Agent 后台  : ● 运行中"
-  else
-    echo "Agent 后台  : ○ 未运行"
-  fi
-  now_ts="$(date +%s)"
-  if [ "$mode" = active ] && [ "$agent_live" -eq 1 ] \
-    && [ -z "$sync_error" ] && [[ "$last_sync" =~ ^[0-9]+$ ]] \
-    && [ "$last_sync" -gt 0 ] && [ "$((now_ts - last_sync))" -ge 0 ] \
-    && [ "$((now_ts - last_sync))" -lt 120 ]; then
-    echo "中控通信    : ● 正常"
-  else
-    echo "中控通信    : ○ 异常"
-  fi
-  if [ "$running" = true ]; then
-    echo "sing-box    : ● 正在运行"
-  else
-    echo "sing-box    : ○ 未运行 / 检测异常"
-  fi
-  echo "已应用版本  : ${revision}"
-  echo "最近同步    : ${last_sync_display}"
-  echo "最近采样    : ${last_sample_display}"
-  echo "待补报流量  : ${pending} 批次，${rows} 条待打包记录"
-  if [ -n "$sync_error" ]; then echo "同步异常    : ${sync_error:0:220}"; fi
-  if [ -n "$apply_error" ]; then echo "配置异常    : ${apply_error:0:220}"; fi
-  if [ -n "$sample_error" ]; then echo "采样异常    : ${sample_error:0:220}"; fi
-  if [ -z "$sync_error" ] && [ -z "$apply_error" ] && [ -z "$sample_error" ]; then
-    echo "错误状态    : 无已记录异常"
-  fi
+  local snapshot="$1" running="已停止"
+  agent_service_is_active && running="运行中"
+  echo "Agent $running"
+  jq -r '
+    (if .stale and .configured then "状态已过期，请检查 Agent 和本机接口" else empty end),
+    "管理模式 " + ({"standalone":"单机管理","registering":"接入未完成","managed":"中控托管"}[.management] // "未知"),
+    "代理核心 " + (if .service_running then "运行中" else "未运行或无法验证" end),
+    (if .management!="standalone" then
+      "中控 \(.center_url)  " + ({"online":"在线","offline":"离线","unknown":"等待探测","auth_error":"认证异常"}[.health // "unknown"] // "等待探测"),
+      "配置 " + ({"pending":"待同步","failed":"未生效","conflict":"冲突，请在中控核对备份","synced":"已同步"}[.sync // "pending"] // "等待确认"),
+      "已应用 / 目标 \(.applied_revision // 0) / \(.target_revision // 0)  待传 \(.pending_batches // 0) 批 \(.pending_bytes // 0) 字节",
+      "上次成功 " + (if .last_sync_at then (.last_sync_at|todate) else "尚未同步" end),
+      "本机用户 " + (if .editable then "可编辑" else "由中控管理，入口、路由和落地仍可本机编辑" end),
+      (.operation // empty), (.stage // empty),
+      (.conflict,.sync_error,.apply_error,.collector_error,.batch_error,.activity.error | select(.!=null and .!=""))
+    else (if .history then "可重绑原服务器 \(.node_id) · \(.center_url)" else empty end) end)' <<<"$snapshot"
 }
 
 agent_detach_wizard() {
-  if [ ! -s "$AGENT_CONFIG_FILE" ] || [ ! -x "$SINGBOX_PLUS_BIN" ]; then
-    if ! agent_binding_present; then
-      err "尚未配置中控。"
-      return 1
-    fi
-    warn "未找到有效的 Agent 配置或运行组件，但状态文件仍处于中控托管状态。"
-    warn "强制本机解绑后将保留当前已启用用户并恢复本机用户编辑；已停用用户不会恢复。"
-    confirm_or_cancel "确认强制本机解绑？输入 y 确认: " n "" || return $?
-    agent_service_disable
-    agent_detach_action
-    if [ -s "$AGENT_CONFIG_FILE" ]; then
-      local cfg_tmp="${AGENT_CONFIG_FILE}.tmp.${WORK_TAG}"
-      if jq '.detached = true | .status = "detached" | del(.node_token, .registration_payload, .registration_fingerprint, .registration_aliases)' "$AGENT_CONFIG_FILE" > "$cfg_tmp" 2>/dev/null; then
-        chmod 600 "$cfg_tmp" 2>/dev/null || true
-        mv -f "$cfg_tmp" "$AGENT_CONFIG_FILE" || rm -f "$cfg_tmp"
-      else
-        rm -f "$cfg_tmp"
-      fi
-    fi
-    ok "已在本机强制解绑，恢复为单机模式。如中控仍有记录，请在中控网页撤销旧服务器。"
-    return 0
+  warn "将先采样并补传，确认远端解绑后保留当前启用用户和历史账本。"
+  confirm_or_cancel "确认正常解绑？输入 y: " n "" || return $?
+  if ! agent_cli detach; then
+    warn "未确认解绑。仅本机解绑会保留未传账本，中控可能仍有授权，请另行在网页核对。"
+    confirm_or_cancel "强制仅本机解绑？输入 y: " n "" || return $?
+    agent_cli detach --force || return 1
   fi
-  warn "解绑后保留当前已启用用户及统计账本，恢复本机用户编辑；已停用用户不会恢复。"
-  confirm_or_cancel "确认主动解绑？输入 y: " n "" || return $?
-  agent_service_stop
-  if "$SINGBOX_PLUS_BIN" agent --config "$AGENT_CONFIG_FILE" detach >/dev/null; then
-    agent_service_disable
-    ok "已解绑，当前为单机模式。"
-    return 0
-  fi
-  warn "正常解绑未完成。中控离线时可选择强制本机解绑，未确认的流量仍保留在本机账本。"
-  if confirm_or_cancel "强制本机解绑？输入 y 确认: " n ""; then
-    if ! "$SINGBOX_PLUS_BIN" agent --config "$AGENT_CONFIG_FILE" detach --force >/dev/null; then
-      agent_service_start || true
-      return 1
-    fi
-    agent_service_disable
-    ok "已在本机解绑。请在中控网页核对并撤销旧服务器记录。"
-  else
-    agent_service_start || true
-    return "$CANCEL_RC"
-  fi
+  agent_service_disable
+  ok "已恢复单机管理。"
 }
 
+agent_retry() {
+  if ! agent_service_is_active; then agent_service_start || return 1; fi
+  agent_cli reconnect
+}
+agent_cancel() {
+  confirm_or_cancel "取消接入？若中控已经接收，将正常解绑并保留历史。输入 y: " n "" || return $?
+  agent_cli cancel || return 1
+  agent_service_disable
+}
 central_management_menu() {
-  local choice
+  local snapshot mode choice
   while true; do
-    step "中控连接管理"
-    if agent_binding_present; then
-      info "当前状态：已连接中控"
-    else
-      info "当前状态：单机模式"
-    fi
-    echo "1) HTTPS 连接中控"
-    echo "2) 查看详细状态"
-    echo "3) 解除中控绑定"
-    echo "0) 返回"
-    read_line "请选择: " choice
-    case "$choice" in
-      1) act agent_join_wizard ;;
-      2) act agent_status_wizard ;;
-      3) act agent_detach_wizard ;;
-      0) return 0 ;;
-      *) warn "输入错误。" ;;
+    snapshot="$(agent_cli status)" || { err "无法读取状态，请检查辅助程序和节点身份文件。"; return 1; }
+    mode="$(jq -r .management <<<"$snapshot")"
+    agent_status_wizard "$snapshot"
+    case "$mode" in
+      standalone)
+        echo "1) HTTPS 连接中控"
+        if jq -e .history <<<"$snapshot" >/dev/null; then echo "2) 重绑原服务器"; fi ;;
+      registering)
+        echo "1) 修正接入信息 / 处理冲突   2) 重试接入   3) 取消接入   4) 诊断" ;;
+      managed)
+        if ! agent_service_is_active; then echo "1) 启动 Agent 并重连"
+        elif jq -e '.sync=="conflict"' <<<"$snapshot" >/dev/null; then echo "1) 立即重连（冲突需先在网页核实）"
+        elif jq -e '.health=="online"' <<<"$snapshot" >/dev/null; then echo "1) 立即同步"
+        else echo "1) 立即重连"; fi
+        echo "2) 详细状态   3) 重启 Agent   4) 修改地址   5) 只读诊断   6) 解绑" ;;
+    esac
+    read_line "选择（0 返回）: " choice
+    case "$mode-$choice" in
+      *-0|*-) return 0 ;;
+      standalone-1|registering-1) act agent_join_wizard join ;;
+      standalone-2) if jq -e .history <<<"$snapshot" >/dev/null; then act agent_join_wizard rebind; fi ;;
+      registering-2|managed-1) act agent_retry ;;
+      registering-3) act agent_cancel ;;
+      managed-2) act agent_cli status ;;
+      managed-3) act agent_service_start ;;
+      managed-4) act agent_join_wizard change-url ;;
+      registering-4|managed-5) act agent_cli diagnose ;;
+      managed-6) act agent_detach_wizard ;;
+      *) warn "请选择菜单中列出的操作。" ;;
     esac
   done
 }
 
-agent_inventory_action() {
-  need_root
-  need_state
-  # One jq read sees a complete state snapshot because writers replace it atomically.
-  local running=false
-  is_singbox_running && running=true
-  jq -c --argjson running "$running" '{
-    users:[.users[]? | select(.enabled != false) | {name,uuid,tuic_pass}],
-    inbounds:[. as $s | .nodes[]? | select(((.type | startswith("ss2022")) or (.type | startswith("snell"))) | not) | {name,tag,type,port,
-      server:$s.server_ip, sni:(if (.type | startswith("tuic")) then $s.tuic_sni else $s.reality_sni end),
-      public_key:(if (.type | startswith("tuic")) then "" else $s.public_key end),
-      short_id:(if (.type | startswith("tuic")) then "" else $s.short_id end),
-      skip_cert_verify:(.type | startswith("tuic"))}],
-    management:(.management // {}), service_running:$running
-  }' "$STATE_FILE"
-}
-
-validate_agent_payload() {
-  local payload="$1"
-  [ -f "$payload" ] && [ "$(wc -c < "$payload")" -le 8388608 ] || { err "用户快照不存在或过大。"; return 1; }
-  jq -e '
-    type == "object" and
-    (.node_id | type == "string" and test("^n_[0-9a-f]{32}$")) and
-    (.revision | type == "number" and . >= 1 and . <= 9007199254740991 and . == floor) and
-    (.users | type == "array" and length <= 20000) and
-    all(.users[];
-      type == "object" and
-      (.id | type == "string" and test("^u_[0-9a-f]{32}$")) and
-      (.name | type == "string" and test("^[A-Za-z0-9]{1,32}$")) and
-      (.uuid | type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) and
-      (.tuic_pass | type == "string" and test("^[A-Za-z0-9_-]{6,128}$")) and
-      (.enabled | type == "boolean")) and
-    (([.users[].id] | length) == ([.users[].id] | unique | length)) and
-    (([.users[].name] | length) == ([.users[].name] | unique | length)) and
-    (([.users[].uuid | ascii_downcase] | length) == ([.users[].uuid | ascii_downcase] | unique | length))
-  ' "$payload" >/dev/null 2>&1 || { err "中控用户快照字段或唯一性校验失败。"; return 1; }
-}
-
-agent_apply_action() {
-  need_root
-  need_state
-  acquire_config_lock || return 1
-  local source="$1" payload node revision old_revision bound_node
-  payload="$(new_work_dir)/desired.json"
-  # 使用本进程私有副本，后续检查与应用使用完全相同的字节。
-  [ -f "$source" ] || { err "未找到用户快照。"; return 1; }
-  cp -- "$source" "$payload" || return 1
-  chmod 600 "$payload"
-  validate_agent_payload "$payload" || return 1
-  node="$(jq -r '.node_id' "$payload")"
-  revision="$(jq -r '.revision' "$payload")"
-  [ -s "$AGENT_CONFIG_FILE" ] || { err "Agent 绑定配置缺失，拒绝应用。"; return 1; }
-  bound_node="$(jq -r 'if .detached == true then "" else (.node_id // "") end' "$AGENT_CONFIG_FILE")"
-  [ "$bound_node" = "$node" ] || { err "快照服务器身份与本机绑定不符。"; return 1; }
-  old_revision="$(jq -r --arg n "$node" 'if .management.node_id == $n then (.management.revision // 0) else 0 end' "$STATE_FILE")"
-  if [ "$revision" -lt "$old_revision" ]; then
-    err "拒绝回退到较旧的中控版本。"
-    return 1
-  fi
-  if [ "$revision" -eq "$old_revision" ] && jq -e '.management.applying_revision == null' "$STATE_FILE" >/dev/null; then
-    if jq -e --slurpfile p "$payload" '
-        [.users[] | {id,name,uuid:(.uuid|ascii_downcase),tuic_pass,enabled}] ==
-        [$p[0].users[] | {id,name,uuid:(.uuid|ascii_downcase),tuic_pass,enabled}]
-      ' "$STATE_FILE" >/dev/null; then
-      if is_singbox_running; then return 0; fi
-      # 磁盘版本已成功过但服务后来停止：允许相同快照恢复服务。
-    else
-      err "同一中控版本对应了不同用户内容，拒绝应用。"
-      return 1
-    fi
-  fi
-  state_build --slurpfile p "$payload" --argjson prev "$old_revision" '
-    .users = [$p[0].users[] | {id,name,uuid:(.uuid|ascii_downcase),tuic_pass,enabled,stats_key:.id}] |
-    .management = {mode:"managed",node_id:$p[0].node_id,revision:$prev,applying_revision:$p[0].revision}
-  '
-  apply_state || return 1
-  # apply_state 已校验 restart_singbox && is_singbox_running，并在失败时原子回滚 state/config。
-  # 只有真实应用成功后才记新 revision，崩溃重试不能把磁盘配置误当成已生效。
-  state_build --argjson rev "$revision" '.management.revision=$rev | del(.management.applying_revision)'
-  commit_state_plain
-}
-
-agent_detach_action() {
-  need_root
-  need_state
-  acquire_config_lock || return 1
-  state_build '.users = [.users[]? | select(.enabled != false)] | del(.management)'
-  # 删除停用记录不会改变当前实际允许连接的用户，也无需重启内核。
-  commit_state_plain
-  render_yaml || true
-  render_info || true
-}
-
-
-# -------------------------
-# 入口
-# -------------------------
 main() {
   detect_runtime
-  if [ -n "$TEST_ROOT" ]; then
-    case "$ACTION" in
-      agent-inventory|agent-apply|agent-detach) ;;
-      *) err "隔离测试模式只允许 agent-* helper；通过 source-only 测试其他纯函数。"; return 2 ;;
-    esac
-  fi
-
+  if [ -n "$TEST_ROOT" ]; then err "隔离测试请使用 SOURCE_ONLY。"; return 2; fi
   case "$ACTION" in
     install)
       need_root
       validate_cli_ports
+      backup_upgrade || return 1
       flush_legacy_agent_if_needed
-      acquire_config_lock || return 1
       install_wizard
       ;;
     panel)
@@ -6527,18 +5606,9 @@ main() {
       ;;
     upgrade)
       need_root
+      backup_upgrade || return 1
       flush_legacy_agent_if_needed
-      acquire_config_lock || return 1
       upgrade_action
-      ;;
-    agent-inventory)
-      agent_inventory_action
-      ;;
-    agent-apply)
-      agent_apply_action "$AGENT_PAYLOAD" >&2
-      ;;
-    agent-detach)
-      agent_detach_action >&2
       ;;
     *)
       usage
@@ -6549,11 +5619,9 @@ main() {
 # ENTRY_POINT
 # curl ... | bash 时 stdin 是脚本内容本身，read 会把脚本剩余部分当输入吞掉。
 # 只对 main 这一条命令把标准输入重定向到终端（脚本源码仍从原管道读取，已经读完，不受影响）。
-if [ "${SOURCE_ONLY:-${YSQ_SOURCE_ONLY:-0}}" = "1" ]; then
+if [ "${SOURCE_ONLY:-0}" = "1" ]; then
   # Explicit import for isolated tests; no main, package, service or network operations.
   :
-elif [[ "$ACTION" == agent-* ]]; then
-  main
 elif [ ! -t 0 ] && ( : </dev/tty ) 2>/dev/null; then
   main </dev/tty
 else

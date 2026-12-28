@@ -11,19 +11,21 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 )
 
 const (
 	// DefaultConfigPath is the default sing-box config path.
 	DefaultConfigPath = "/etc/sing-box/config.json"
 	// DefaultStatusPath is the default failover status JSON path.
-	DefaultStatusPath = "/var/lib/ysq-failover/status.json"
+	DefaultStatusPath = "/var/lib/singbox-failover/status.json"
 	// DefaultInterval is the cycle polling interval.
 	DefaultInterval = 10 * time.Second
 	// DefaultThreshold is the consecutive probe threshold for failover and recovery.
@@ -125,19 +127,23 @@ type Monitor struct {
 	counters      map[string]counter
 	fingerprint   string
 	hasConfigStat bool
-	configStat    fileStatKey
+	configStat    fsutil.FileStat
 	cachedConfig  *singboxConfig
 	client        *http.Client
 	transport     *http.Transport
 	base          string
 	secret        string
 	lastError     string
+	lastGroups    []GroupStatus
+	mu            sync.Mutex
 }
 
 // NewMonitor constructs a Monitor with production defaults and a proxy-free HTTP client.
 func NewMonitor(configPath, statusPath string) *Monitor {
 	tr := &http.Transport{
-		Proxy: nil,
+		Proxy:                 nil,
+		ResponseHeaderTimeout: 10 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
 	}
 	urls := make([]string, len(DefaultProbeURLs))
 	copy(urls, DefaultProbeURLs)
@@ -153,7 +159,12 @@ func NewMonitor(configPath, statusPath string) *Monitor {
 		Stderr:         os.Stderr,
 		counters:       make(map[string]counter),
 		transport:      tr,
-		client:         &http.Client{Transport: tr},
+		client: &http.Client{
+			Transport: tr,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -165,35 +176,55 @@ func (m *Monitor) Close() {
 }
 
 func (m *Monitor) loadConfig() (*singboxConfig, bool, error) {
+	if err := fsutil.RejectSymlink(m.ConfigPath); err != nil {
+		return nil, false, err
+	}
 	fi, err := os.Stat(m.ConfigPath)
 	if err != nil {
 		return nil, false, err
 	}
-	key := makeFileStatKey(fi)
+	key := fsutil.StatFromInfo(fi)
 	if m.hasConfigStat && key == m.configStat && m.cachedConfig != nil {
 		return m.cachedConfig, false, nil
 	}
 
-	raw, err := os.ReadFile(m.ConfigPath)
+	const maxConfigBytes = 16 << 20
+	f, err := os.Open(m.ConfigPath)
 	if err != nil {
 		return nil, false, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(raw) > maxConfigBytes {
+		return nil, false, errors.New("sing-box config exceeds 16 MiB limit")
 	}
 
-	var generic any
-	if err := json.Unmarshal(raw, &generic); err != nil {
-		return nil, false, err
-	}
-	// Go's json.Marshal deterministically sorts map keys with compact separators.
-	canon, err := json.Marshal(generic)
-	if err != nil {
-		return nil, false, err
-	}
 	var cfg singboxConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, false, err
 	}
 
-	fp := string(canon)
+	// Fingerprint only failover-relevant fields so adding/removing unrelated
+	// proxy users or changing log settings never wipes failure counters.
+	var selectors []outboundConfig
+	for _, ob := range cfg.Outbounds {
+		if ob.Type == "selector" && strings.HasPrefix(ob.Tag, paths.FailoverPrefix) {
+			selectors = append(selectors, ob)
+		}
+	}
+	sort.Slice(selectors, func(i, j int) bool { return selectors[i].Tag < selectors[j].Tag })
+	fpBytes, err := fsutil.CanonicalJSON(map[string]any{
+		"clash_api": cfg.Experimental.ClashAPI,
+		"selectors": selectors,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+
+	fp := string(fpBytes)
 	changed := fp != m.fingerprint
 	m.configStat = key
 	m.hasConfigStat = true
@@ -414,77 +445,46 @@ func (m *Monitor) WriteStatus(status StatusFile) error {
 	if status.Groups == nil {
 		status.Groups = make([]GroupStatus, 0)
 	}
-	dir := filepath.Dir(m.StatusPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(status); err != nil {
-		return err
-	}
-	data := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-
-	tmp, err := os.CreateTemp(dir, ".status-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, m.StatusPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return fsutil.AtomicJSON(m.StatusPath, status, 0o600)
 }
 
 func validateLoopbackController(controller, secret string) error {
-	idx := strings.LastIndexByte(controller, ':')
-	if idx < 0 {
+	host, portStr, err := net.SplitHostPort(controller)
+	if err != nil || host != "127.0.0.1" || secret == "" {
 		return &ControllerError{Msg: "missing authenticated loopback controller"}
 	}
-	host := controller[:idx]
-	port := controller[idx+1:]
-	if host != "127.0.0.1" || port == "" || secret == "" {
-		return &ControllerError{Msg: "missing authenticated loopback controller"}
+	if strings.ContainsAny(secret, "\r\n") {
+		return &ControllerError{Msg: "invalid loopback controller secret"}
 	}
-	for i := 0; i < len(port); i++ {
-		if port[i] < '0' || port[i] > '9' {
-			return &ControllerError{Msg: "missing authenticated loopback controller"}
+	for i := 0; i < len(secret); i++ {
+		if secret[i] < 32 || secret[i] == 127 {
+			return &ControllerError{Msg: "invalid loopback controller secret"}
 		}
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return &ControllerError{Msg: "missing authenticated loopback controller"}
 	}
 	return nil
 }
 
 // Cycle performs one complete health-check and failover/recovery pass.
 func (m *Monitor) Cycle(ctx context.Context) ([]GroupStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	cfg, configChanged, err := m.loadConfig()
 	if err != nil {
 		return nil, err
 	}
 
 	var selectors []outboundConfig
+	seenSelectors := make(map[string]struct{})
 	for _, ob := range cfg.Outbounds {
-		if ob.Type == "selector" && strings.HasPrefix(ob.Tag, "failover-") {
+		if ob.Type == "selector" && strings.HasPrefix(ob.Tag, paths.FailoverPrefix) {
+			if _, dup := seenSelectors[ob.Tag]; dup {
+				return nil, &ControllerError{Msg: "duplicate failover selector tag"}
+			}
+			seenSelectors[ob.Tag] = struct{}{}
 			selectors = append(selectors, ob)
 		}
 	}
@@ -651,6 +651,7 @@ func (m *Monitor) Cycle(ctx context.Context) ([]GroupStatus, error) {
 	}); err != nil {
 		return nil, err
 	}
+	m.lastGroups = groups
 	return groups, nil
 }
 
@@ -674,16 +675,24 @@ func (m *Monitor) Run(ctx context.Context) error {
 			break
 		}
 		if err != nil {
-			errMsg := truncateRunes(err.Error(), 240)
+			errMsg := fsutil.TruncateRunes(err.Error(), 240)
 			if m.lastError != errMsg && m.Stderr != nil {
 				_, _ = fmt.Fprintf(m.Stderr, "failover: %s\n", errMsg)
 			}
 			m.lastError = errMsg
-			_ = m.WriteStatus(StatusFile{
+			m.mu.Lock()
+			kept := m.lastGroups
+			m.mu.Unlock()
+			if kept == nil {
+				kept = make([]GroupStatus, 0)
+			}
+			if writeErr := m.WriteStatus(StatusFile{
 				CheckedAt: time.Now().Unix(),
-				Groups:    make([]GroupStatus, 0),
+				Groups:    kept,
 				Error:     errMsg,
-			})
+			}); writeErr != nil && m.Stderr != nil {
+				_, _ = fmt.Fprintf(m.Stderr, "failover: write status failed: %v\n", writeErr)
+			}
 		} else {
 			m.lastError = ""
 		}
@@ -710,12 +719,4 @@ func containsString(list []string, target string) bool {
 		}
 	}
 	return false
-}
-
-func truncateRunes(s string, max int) string {
-	runes := []rune(s)
-	if len(runes) <= max {
-		return s
-	}
-	return string(runes[:max])
 }

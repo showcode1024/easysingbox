@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -210,10 +211,14 @@ func (w *Writer) nextRotatedPath() (string, error) {
 	for {
 		candidateName := fmt.Sprintf("%s.%s-%04d%s", w.base, ts, seq, w.ext)
 		candidatePath := filepath.Join(w.dir, candidateName)
-		if _, err := os.Lstat(candidatePath); errors.Is(err, os.ErrNotExist) {
+		_, err := os.Lstat(candidatePath)
+		if errors.Is(err, os.ErrNotExist) {
 			w.lastTS = ts
 			w.lastSeq = seq
 			return candidatePath, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("stat rotated log candidate %s: %w", candidateName, err)
 		}
 		seq++
 	}
@@ -258,29 +263,44 @@ func (w *Writer) prune() error {
 		return fmt.Errorf("read log dir for prune: %w", err)
 	}
 
-	prefix := w.base + "."
-	minLen := len(prefix) + len(w.ext) + 1
-	var rotated []string
+	pat := regexp.MustCompile(`^` + regexp.QuoteMeta(w.base) + `\.(\d{8}-\d{6})-(\d+)` + regexp.QuoteMeta(w.ext) + `$`)
+	type rotatedEntry struct {
+		name string
+		ts   string
+		seq  int
+	}
+	var rotated []rotatedEntry
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
 		ename := entry.Name()
-		if ename == w.name || len(ename) < minLen {
+		if ename == w.name {
 			continue
 		}
-		if strings.HasPrefix(ename, prefix) && strings.HasSuffix(ename, w.ext) {
-			rotated = append(rotated, ename)
+		m := pat.FindStringSubmatch(ename)
+		if m == nil {
+			continue
 		}
+		seq, convErr := strconv.Atoi(m[2])
+		if convErr != nil {
+			continue
+		}
+		rotated = append(rotated, rotatedEntry{name: ename, ts: m[1], seq: seq})
 	}
 	if len(rotated) <= w.keep {
 		return nil
 	}
-	sort.Strings(rotated)
+	sort.Slice(rotated, func(i, j int) bool {
+		if rotated[i].ts != rotated[j].ts {
+			return rotated[i].ts < rotated[j].ts
+		}
+		return rotated[i].seq < rotated[j].seq
+	})
 	toDelete := rotated[:len(rotated)-w.keep]
-	for _, ename := range toDelete {
-		if err := os.Remove(filepath.Join(w.dir, ename)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove rotated log %s: %w", ename, err)
+	for _, item := range toDelete {
+		if err := os.Remove(filepath.Join(w.dir, item.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove rotated log %s: %w", item.name, err)
 		}
 	}
 	return nil
@@ -314,53 +334,51 @@ func (w *Writer) WriteLine(line []byte) error {
 // by flushing it with a trailing newline so memory stays bounded.
 func (w *Writer) CopyLines(r io.Reader) error {
 	br := bufio.NewReaderSize(r, MaxLineBytes)
-	nl := []byte{'\n'}
+	var retry time.Time
+	var dropped int
 	for {
 		line, err := br.ReadSlice('\n')
-		switch {
-		case err == nil:
-			if werr := w.WriteLine(line); werr != nil {
-				return werr
+		if len(line) > 0 {
+			if line[len(line)-1] != '\n' {
+				owned := make([]byte, len(line)+1)
+				copy(owned, line)
+				owned[len(line)] = '\n'
+				line = owned
 			}
-		case errors.Is(err, bufio.ErrBufferFull):
-			if werr := w.writeBytes(line); werr != nil {
-				return werr
-			}
-			if werr := w.writeBytes(nl); werr != nil {
-				return werr
-			}
-			if w.size >= w.maxBytes {
-				if rerr := w.rotate(); rerr != nil {
-					return rerr
+			if !retry.IsZero() && time.Now().Before(retry) {
+				dropped++
+			} else {
+				var writeErr error
+				if w.file == nil {
+					writeErr = w.openActive()
 				}
-			}
-		case errors.Is(err, io.EOF):
-			if len(line) > 0 {
-				if werr := w.writeBytes(line); werr != nil {
-					return werr
+				if writeErr == nil {
+					writeErr = w.WriteLine(line)
 				}
-				if line[len(line)-1] != '\n' {
-					if werr := w.writeBytes(nl); werr != nil {
-						return werr
+				if writeErr != nil {
+					if w.file != nil {
+						_ = w.file.Close()
+						w.file = nil
 					}
-				}
-				if w.size >= w.maxBytes {
-					if rerr := w.rotate(); rerr != nil {
-						return rerr
-					}
+					dropped++
+					fmt.Fprintf(os.Stderr, "wrap: log write failed, retrying: %v\n", writeErr)
+					retry = time.Now().Add(time.Second)
+				} else if dropped > 0 {
+					fmt.Fprintf(os.Stderr, "wrap: log resumed after %d lost lines\n", dropped)
+					dropped = 0
+					retry = time.Time{}
 				}
 			}
+		}
+		if errors.Is(err, io.EOF) {
 			return nil
-		default:
-			if len(line) > 0 {
-				_ = w.WriteLine(line)
-			}
+		}
+		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
 			return err
 		}
 	}
 }
 
-// Close syncs and closes the active log file.
 func (w *Writer) Close() error {
 	if w.file == nil {
 		return nil
@@ -393,6 +411,8 @@ func Run(opts Options, args []string) (int, error) {
 		return 1, fmt.Errorf("create pipe: %w", err)
 	}
 
+	// Register signal forwarding as soon as Start succeeds, and wait for the child
+	// independently so a grandchild holding stdout/stderr cannot deadlock wrap.
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = pw
@@ -404,17 +424,39 @@ func Run(opts Options, args []string) (int, error) {
 		_ = w.Close()
 		return 1, fmt.Errorf("start command: %w", err)
 	}
+	stopSignals := forwardSignals(cmd.Process)
 	// Close parent's write end so pr receives EOF once child exits.
 	_ = pw.Close()
 
-	stopSignals := forwardSignals(cmd.Process)
-	if copyErr := w.CopyLines(pr); copyErr != nil {
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- cmd.Wait()
+	}()
+	copyDone := make(chan error, 1)
+	go func() {
+		copyDone <- w.CopyLines(pr)
+	}()
+
+	var waitErr error
+	var copyErr error
+	select {
+	case copyErr = <-copyDone:
+		waitErr = <-waitDone
+	case waitErr = <-waitDone:
+		// Give a short grace period for remaining buffered output before closing
+		// the pipe so leaked grandchild descriptors cannot hang wrap forever.
+		select {
+		case copyErr = <-copyDone:
+		case <-time.After(500 * time.Millisecond):
+			_ = pr.Close()
+			copyErr = <-copyDone
+		}
+	}
+	if copyErr != nil {
 		fmt.Fprintf(os.Stderr, "wrap: log write failed, draining remaining output: %v\n", copyErr)
 		_, _ = io.Copy(io.Discard, pr)
 	}
 	_ = pr.Close()
-
-	waitErr := cmd.Wait()
 	stopSignals()
 
 	if closeErr := w.Close(); closeErr != nil {

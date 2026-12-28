@@ -1,0 +1,129 @@
+{
+  "uuid": "550e8400-e29b-41d4-a716-446655440000",
+  "server_ip": "2001:db8::1",
+  "ip_version": "ipv6",
+  "reality_sni": "www.python.org",
+  "tuic_sni": "example.org",
+  "public_key": "pyrWuKuPUx-bt6NOFvugQEszO8XR2qYeKZhVw_dysCM",
+  "private_key": "GOThQzAstrApbL92Kb-BU_7GXKOrRfNDQMK74qrEB0g",
+  "short_id": "884158a048b01725",
+  "ss2022_pass": "iE4r2V8mKp1sQ9xLw7tZnA==",
+  "snell_psk": "fe9b60649f5a77ef455895c205f5858d",
+  "failover_secret": "test-secret",
+  "users": [
+    {
+      "name": "myself",
+      "uuid": "550e8400-e29b-41d4-a716-446655440000",
+      "tuic_pass": "password01",
+      "ss2022_pass": "TKNvIY1ASXkj1+pGGEDCJg==",
+      "snell_userkey": "5e5f889d423e4eb4507717a5e0d4face"
+    },
+    {
+      "name": "alice",
+      "uuid": "11111111-1111-4111-8111-111111111111",
+      "tuic_pass": "password2",
+      "ss2022_pass": "AQEBAQEBAQEBAQEBAQEBAQ==",
+      "snell_userkey": "alice_snell_key_01"
+    }
+  ],
+  "nodes": [
+    {
+      "type": "tuic-direct",
+      "name": "测试 t",
+      "tag": "t",
+      "port": 20333,
+      "server": "2001:db8::1",
+      "sni": "example.org",
+      "protocol": "udp",
+      "outbound_type": "landing",
+      "landing_id": "pool0",
+      "backup_landing_id": "pool1"
+    },
+    {
+      "type": "vless-direct",
+      "name": "测试 v",
+      "tag": "v",
+      "port": 20333,
+      "protocol": "tcp",
+      "outbound_type": "landing",
+      "landing_id": "pool1"
+    },
+    {
+      "type": "ss2022-direct",
+      "name": "测试 s",
+      "tag": "s",
+      "port": 20334,
+      "protocol": "tcp+udp",
+      "outbound_type": "landing",
+      "landing_id": "pool2",
+      "block_cn": true
+    },
+    {
+      "type": "snell-direct",
+      "name": "测试 n",
+      "tag": "n",
+      "port": 20335,
+      "protocol": "tcp",
+      "outbound_type": "landing",
+      "landing_id": "pool3"
+    }
+  ],
+  "blocked_domains": [
+    "blocked.example"
+  ],
+  "direct_domains": [
+    "direct.example"
+  ],
+  "routing_rule_sets": [
+    {
+      "tag": "custom",
+      "action": "block",
+      "format": "source",
+      "url": "https://example.org/example.json"
+    },
+    {
+      "tag": "direct",
+      "action": "direct",
+      "format": "binary",
+      "url": "https://example.org/rules.srs"
+    }
+  ],
+  "landings": [
+    {
+      "type": "vless",
+      "id": "pool0",
+      "server": "192.0.2.1",
+      "port": 443,
+      "display": "example"
+    },
+    {
+      "type": "tuic",
+      "id": "pool1",
+      "server": "192.0.2.1",
+      "port": 443,
+      "display": "example",
+      "uuid": "550e8400-e29b-41d4-a716-446655440000",
+      "password": "testpass",
+      "insecure": true,
+      "udp_over_stream": true
+    },
+    {
+      "type": "socks",
+      "id": "pool2",
+      "server": "192.0.2.1",
+      "port": 443,
+      "display": "example",
+      "username": "username",
+      "password": "pass"
+    },
+    {
+      "type": "shadowsocks",
+      "id": "pool3",
+      "server": "192.0.2.1",
+      "port": 443,
+      "display": "example",
+      "method": "aes-128-gcm",
+      "password": "testpass"
+    }
+  ]
+}

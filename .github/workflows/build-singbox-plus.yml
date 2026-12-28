@@ -166,7 +166,7 @@ jobs:
           echo "$parsed"
           printf '%s\n' "$parsed" | out/singbox-plus parse-landing --json >/dev/null
 
-          agent_status="$(out/singbox-plus agent status --config /tmp/nonexistent-ysq-agent.json)"
+          agent_status="$(out/singbox-plus agent status --config /tmp/nonexistent-singbox-agent.json)"
           echo "$agent_status"
           grep -F '"configured":false' <<< "$agent_status"
           grep -F '"status":"standalone"' <<< "$agent_status"

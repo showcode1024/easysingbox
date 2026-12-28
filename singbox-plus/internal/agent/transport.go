@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/store"
 )
 
@@ -23,7 +24,7 @@ type Poster interface {
 }
 
 var allowedEndpoints = map[string]bool{
-	"/api/agent/register": true,
+	"/api/agent/register": true, "/api/agent/preflight": true, "/api/agent/registration": true, "/api/agent/revoked": true,
 	"/api/agent/sync":     true,
 	"/api/agent/detach":   true,
 	"/api/agent/wait":     true,
@@ -133,7 +134,11 @@ func (t *Transport) Post(ctx context.Context, path string, body any, authenticat
 		return nil, agentErr("agent request exceeds 2 MiB")
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, t.timeout)
+	timeout := t.timeout
+	if path == "/api/agent/wait" && timeout < 30*time.Second {
+		timeout = 30 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, t.origin+path, bytes.NewReader(data))
@@ -177,7 +182,8 @@ func (t *Transport) Post(ctx context.Context, path string, body any, authenticat
 		}
 		return nil, &TransportError{
 			Status: resp.StatusCode,
-			Msg:    fmt.Sprintf("Center HTTP %d: %s", resp.StatusCode, detail),
+			Code:   mapString(errObj, "code", ""), NodeID: mapString(errObj, "node_id", ""), RegistrationID: mapString(errObj, "registration_id", ""),
+			Msg: fmt.Sprintf("Center HTTP %d: %s", resp.StatusCode, detail),
 		}
 	}
 
@@ -192,15 +198,9 @@ func (t *Transport) Post(ctx context.Context, path string, body any, authenticat
 		return nil, &TransportError{Msg: "Center response exceeds 2 MiB"}
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(respBytes))
-	dec.UseNumber()
-	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
+	m, err := fsutil.DecodeObjectStrict(respBytes)
+	if err != nil {
 		return nil, &TransportError{Msg: "Center did not return valid JSON"}
-	}
-	m, ok := parsed.(map[string]any)
-	if !ok {
-		return nil, &TransportError{Msg: "Unsupported center response protocol"}
 	}
 	protoVal, ok := parseInt64Exact(m["protocol"])
 	if !ok || protoVal != Protocol {

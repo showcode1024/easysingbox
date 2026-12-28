@@ -322,16 +322,30 @@ func TestConfigChangeResetsCounters(t *testing.T) {
 		t.Fatalf("cycle 1: %v", err)
 	}
 
-	// Rewrite config with changed content (different size/mtime & fingerprint) -> counters reset!
+	// Rewrite config with unrelated change (log level) -> counters must NOT reset.
 	writeTestConfig(t, cfgPath, controller, "test-secret", "warning")
 
-	// Next failure should only bring bad to 1 (NOT 2), so no switch occurs.
 	groups, err := mon.Cycle(context.Background())
 	if err != nil {
 		t.Fatalf("cycle 2: %v", err)
 	}
+	if groups[0].PrimaryFailures != 2 || groups[0].Selected != "backup-out" {
+		t.Fatalf("expected unrelated config change to preserve counters and switch, got %+v", groups[0])
+	}
+
+	// Change failover-relevant clash_api secret -> counters MUST reset.
+	mock.mu.Lock()
+	mock.secret = "new-secret"
+	mock.selected = "primary-out"
+	mock.mu.Unlock()
+	writeTestConfig(t, cfgPath, controller, "new-secret", "warning")
+
+	groups, err = mon.Cycle(context.Background())
+	if err != nil {
+		t.Fatalf("cycle 3: %v", err)
+	}
 	if groups[0].PrimaryFailures != 1 || groups[0].Selected != "primary-out" {
-		t.Fatalf("expected counters reset after config change, got %+v", groups[0])
+		t.Fatalf("expected counters reset after failover config change, got %+v", groups[0])
 	}
 }
 

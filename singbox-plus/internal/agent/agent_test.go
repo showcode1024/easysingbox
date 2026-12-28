@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,10 @@ func (m *mockCenter) handler() http.Handler {
 		}
 
 		switch r.URL.Path {
+		case "/api/agent/preflight":
+			writeJSON(200, map[string]any{"protocol": 1, "node_id": m.nodeID, "status": "created", "conflicts": []any{}})
+		case "/api/agent/registration":
+			writeJSON(200, map[string]any{"protocol": 1, "registered": false})
 		case "/api/agent/register":
 			if m.failNextReg {
 				m.failNextReg = false
@@ -80,7 +85,7 @@ func (m *mockCenter) handler() http.Handler {
 				return
 			}
 			if m.return410 {
-				writeJSON(http.StatusGone, map[string]any{"error": "node deleted"})
+				writeJSON(http.StatusGone, map[string]any{"error": "node deleted", "protocol": 1, "node_id": m.nodeID, "registration_id": m.regID, "code": "node_deleted"})
 				return
 			}
 			applied, _ := parseInt64Exact(body["applied_revision"])
@@ -122,7 +127,7 @@ func (m *mockCenter) handler() http.Handler {
 				return
 			}
 			if m.return410 {
-				writeJSON(http.StatusGone, map[string]any{"error": "node deleted"})
+				writeJSON(http.StatusGone, map[string]any{"error": "node deleted", "protocol": 1, "node_id": m.nodeID, "registration_id": m.regID, "code": "node_deleted"})
 				return
 			}
 			changed := m.waitChanged
@@ -143,7 +148,7 @@ func (m *mockCenter) handler() http.Handler {
 				return
 			}
 			if m.return410 {
-				writeJSON(http.StatusGone, map[string]any{"error": "node deleted"})
+				writeJSON(http.StatusGone, map[string]any{"error": "node deleted", "protocol": 1, "node_id": m.nodeID, "registration_id": m.regID, "code": "node_deleted"})
 				return
 			}
 			var acks []string
@@ -185,7 +190,7 @@ func (m *mockCenter) handler() http.Handler {
 func setupTestEnv(t *testing.T) (rootDir, cfgPath, statePath string, center *mockCenter, srv *httptest.Server) {
 	t.Helper()
 	rootDir = t.TempDir()
-	t.Setenv("YSQ_TEST_ROOT", rootDir)
+	t.Setenv("TEST_ROOT", rootDir)
 
 	cfgPath = DefaultConfigPath()
 	statePath = DefaultStatePath()
@@ -201,7 +206,7 @@ func setupTestEnv(t *testing.T) (rootDir, cfgPath, statePath string, center *moc
 			{"name": "node-vless", "tag": "vless-in", "type": "vless", "port": 443},
 		},
 		"users": []map[string]any{
-			{"name": "alice", "uuid": userUUID, "tuic_pass": "pass123456"},
+			{"name": "alice", "uuid": userUUID, "tuic_pass": "pass123456", "ss2022_pass": "TKNvIY1ASXkj1+pGGEDCJg==", "snell_userkey": "alice_snell_key_01"},
 		},
 	}
 	if err := AtomicJSON(statePath, state); err != nil {
@@ -213,11 +218,13 @@ func setupTestEnv(t *testing.T) (rootDir, cfgPath, statePath string, center *moc
 		userID:   uid,
 		revision: 1,
 		lastDesiredUser: map[string]any{
-			"id":        uid,
-			"name":      "alice",
-			"uuid":      userUUID,
-			"tuic_pass": "pass123456",
-			"enabled":   true,
+			"id":            uid,
+			"name":          "alice",
+			"uuid":          userUUID,
+			"tuic_pass":     "pass123456",
+			"ss2022_pass":   "TKNvIY1ASXkj1+pGGEDCJg==",
+			"snell_userkey": "alice_snell_key_01",
+			"enabled":       true,
 		},
 	}
 	srv = httptest.NewServer(center.handler())
@@ -225,59 +232,19 @@ func setupTestEnv(t *testing.T) (rootDir, cfgPath, statePath string, center *moc
 	return rootDir, cfgPath, statePath, center, srv
 }
 
-func fakeHelperRunner(t *testing.T, statePath string, detached *atomic.Bool) HelperRunnerFunc {
-	t.Helper()
-	return func(ctx context.Context, cfg map[string]any, action string, extra []string, timeout time.Duration) ([]byte, error) {
-		switch action {
-		case "agent-inventory":
-			st, err := ReadJSONMap(statePath)
-			if err != nil {
-				return nil, err
-			}
-			inv := map[string]any{
-				"users": st["users"],
-				"inbounds": []map[string]any{
-					{"name": "node-vless", "tag": "vless-in", "type": "vless", "port": 443, "server": "203.0.113.10"},
-				},
-			}
-			return store.CanonicalJSON(inv)
-		case "agent-apply":
-			desired, err := ReadJSONMap(extra[0])
-			if err != nil {
-				return nil, err
-			}
-			st, err := ReadJSONMap(statePath)
-			if err != nil {
-				return nil, err
-			}
-			st["management"] = map[string]any{
-				"mode":     "managed",
-				"node_id":  desired["node_id"],
-				"revision": desired["revision"],
-			}
-			users, _ := desired["users"].([]any)
-			for _, ru := range users {
-				if um, ok := ru.(map[string]any); ok {
-					um["stats_key"] = um["id"]
-				}
-			}
-			st["users"] = users
-			if err := AtomicJSON(statePath, st); err != nil {
-				return nil, err
-			}
-			return []byte("ok"), nil
-		case "agent-detach":
-			if detached != nil {
-				detached.Store(true)
-			}
-			return []byte("detached"), nil
-		default:
-			return nil, agentErr("unexpected action: %s", action)
-		}
-	}
+type testCore struct{ starts int }
+
+func (c *testCore) Probe() (string, error)              { return fmt.Sprint(c.starts), nil }
+func (c *testCore) Check(context.Context, string) error { return nil }
+func (c *testCore) Restart(context.Context) error       { c.starts++; return nil }
+func (c *testCore) Stop(context.Context) error          { return nil }
+
+func localDetached(path string) bool {
+	st, err := ReadJSONMap(path)
+	return err == nil && st["management"] == nil
 }
 
-func TestFullAgentLifecycleRegisterSyncSampleWaitAnd410Detach(t *testing.T) {
+func TestFullAgentLifecycleRegisterSyncSampleWaitAndExplicitRevocation(t *testing.T) {
 	_, cfgPath, statePath, center, srv := setupTestEnv(t)
 
 	// Seed legacy SQLite header at DefaultDBPath to verify non-destructive .bolt fallback end-to-end!
@@ -290,14 +257,13 @@ func TestFullAgentLifecycleRegisterSyncSampleWaitAnd410Detach(t *testing.T) {
 		t.Fatalf("seed sqlite: %v", err)
 	}
 
-	var detached atomic.Bool
 	var upCounter atomic.Int64
 	upCounter.Store(1000)
 
 	opts := Options{
 		AllowLoopbackHTTP: true,
 		Version:           "0.2.0-test",
-		HelperRunner:      fakeHelperRunner(t, statePath, &detached),
+		Service:           &testCore{},
 		CoreProbe: func(_ map[string]any, _ bool) (string, error) {
 			return "boot1:1234:5678", nil
 		},
@@ -311,12 +277,12 @@ func TestFullAgentLifecycleRegisterSyncSampleWaitAnd410Detach(t *testing.T) {
 
 	// First join fails on server 500 -> durable registration_payload preserved.
 	center.failNextReg = true
-	if _, err := Join(context.Background(), cfgPath, srv.URL, "code-1111111111111111", "vps-1", "", opts); err == nil {
+	if _, err := Join(context.Background(), cfgPath, srv.URL, "code-1111111111111111", "vps-1", opts); err == nil {
 		t.Fatal("expected initial join failure on 500")
 	}
 
-	// Retry join with a regenerated join_code -> idempotently reuses durable registration_id + node_token!
-	regRes, err := Join(context.Background(), cfgPath, srv.URL, "code-2222222222222222", "vps-1", "", opts)
+	// Retry join with a regenerated join_code -> checks and cancels the uncommitted request first.
+	regRes, err := Join(context.Background(), cfgPath, srv.URL, "code-2222222222222222", "vps-1", opts)
 	if err != nil {
 		t.Fatalf("Join retry failed: %v", err)
 	}
@@ -346,7 +312,7 @@ func TestFullAgentLifecycleRegisterSyncSampleWaitAnd410Detach(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SampleOnce 1: %v", err)
 	}
-	if s1["up"] != int64(1000) {
+	if s1["up"] != int64(0) {
 		t.Fatalf("SampleOnce 1 unexpected: %+v", s1)
 	}
 
@@ -384,7 +350,7 @@ func TestFullAgentLifecycleRegisterSyncSampleWaitAnd410Detach(t *testing.T) {
 		t.Fatalf("WaitChanges = (%+v, %v)", waitRes, err)
 	}
 
-	// Center deletes node (HTTP 410) -> SyncOnce automatically triggers local detach and removes node_token!
+	// Center explicitly revokes the current binding -> SyncOnce automatically triggers local detach and removes node_token!
 	center.mu.Lock()
 	center.return410 = true
 	center.mu.Unlock()
@@ -392,8 +358,8 @@ func TestFullAgentLifecycleRegisterSyncSampleWaitAnd410Detach(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncOnce 410: %v", err)
 	}
-	if detRes["status"] != "detached" || !detached.Load() {
-		t.Fatalf("expected automatic local detach on 410, got %+v (detached=%v)", detRes, detached.Load())
+	if detRes["status"] != "detached" || !localDetached(statePath) {
+		t.Fatalf("expected automatic local detach on 410, got %+v (detached=%v)", detRes, localDetached(statePath))
 	}
 	finalCfg, err := ReadJSONMap(cfgPath)
 	if err != nil {
@@ -429,14 +395,13 @@ func TestForcedDetachAndConcurrentRunWithCLIStatusAndSample(t *testing.T) {
 		t.Fatalf("write sing-box.log: %v", err)
 	}
 
-	var detached atomic.Bool
 	var upCounter atomic.Int64
 	upCounter.Store(250)
 
 	opts := Options{
 		AllowLoopbackHTTP: true,
 		Version:           "0.2.0-test",
-		HelperRunner:      fakeHelperRunner(t, statePath, &detached),
+		Service:           &testCore{},
 		CoreProbe: func(_ map[string]any, _ bool) (string, error) {
 			return "boot1:99:111", nil
 		},
@@ -451,7 +416,7 @@ func TestForcedDetachAndConcurrentRunWithCLIStatusAndSample(t *testing.T) {
 		WaitSeconds:    1,
 	}
 
-	if _, err := Join(context.Background(), cfgPath, srv.URL, "code-3333333333333333", "vps-2", "", opts); err != nil {
+	if _, err := Join(context.Background(), cfgPath, srv.URL, "code-3333333333333333", "vps-2", opts); err != nil {
 		t.Fatalf("Join: %v", err)
 	}
 
@@ -470,17 +435,13 @@ func TestForcedDetachAndConcurrentRunWithCLIStatusAndSample(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	var cliStatus map[string]any
 	for time.Now().Before(deadline) {
-		cliAgent, err := New(cfgPath, opts)
-		if err != nil {
-			t.Fatalf("CLI New: %v", err)
-		}
-		st, err := cliAgent.Status()
+		st, err := Snapshot(cfgPath, opts)
 		if err != nil {
 			t.Fatalf("CLI Status while daemon running: %v", err)
 		}
 		cliStatus = st
 		if rev, _ := parseInt64Exact(st["applied_revision"]); rev == 1 {
-			if _, sErr := cliAgent.SampleOnce(context.Background(), false); sErr != nil {
+			if _, _, sErr := socketCall(context.Background(), cfgPath, Command{Action: "sample-once"}); sErr != nil {
 				var lb *LockBusy
 				if !errors.As(sErr, &lb) {
 					t.Fatalf("CLI SampleOnce while daemon running: %v", sErr)
@@ -526,8 +487,8 @@ func TestForcedDetachAndConcurrentRunWithCLIStatusAndSample(t *testing.T) {
 	if _, err := cliAgent.Detach(context.Background(), false); err == nil {
 		t.Fatal("expected non-forced Detach to fail when center is unreachable")
 	}
-	if detached.Load() {
-		t.Fatal("agent-detach should not have run on failed non-forced detach")
+	if localDetached(statePath) {
+		t.Fatal("local detach should not have run on failed non-forced detach")
 	}
 
 	// Forced local detach succeeds even with unreachable center.
@@ -535,7 +496,7 @@ func TestForcedDetachAndConcurrentRunWithCLIStatusAndSample(t *testing.T) {
 	if err != nil {
 		t.Fatalf("forced Detach failed: %v", err)
 	}
-	if detRes["status"] != "detached" || !detached.Load() {
+	if detRes["status"] != "detached" || !localDetached(statePath) {
 		t.Fatalf("unexpected forced detach result: %+v", detRes)
 	}
 }
@@ -585,13 +546,13 @@ func TestTransportSecurityAndRedaction(t *testing.T) {
 }
 
 func TestWaitChangesStaleRevisionAndRunBackoff(t *testing.T) {
-	_, cfgPath, statePath, center, srv := setupTestEnv(t)
+	_, cfgPath, _, center, srv := setupTestEnv(t)
 	center.revision = 5
 
 	opts := Options{
 		AllowLoopbackHTTP: true,
 		Version:           "0.2.0-test",
-		HelperRunner:      fakeHelperRunner(t, statePath, nil),
+		Service:           &testCore{},
 		CoreProbe: func(_ map[string]any, _ bool) (string, error) {
 			return "boot1:100:200", nil
 		},
@@ -604,7 +565,7 @@ func TestWaitChangesStaleRevisionAndRunBackoff(t *testing.T) {
 		WaitSeconds:    1,
 	}
 
-	if _, err := Join(context.Background(), cfgPath, srv.URL, "code-4444444444444444", "vps-stale", "", opts); err != nil {
+	if _, err := Join(context.Background(), cfgPath, srv.URL, "code-4444444444444444", "vps-stale", opts); err != nil {
 		t.Fatalf("Join: %v", err)
 	}
 	ag, err := New(cfgPath, opts)
@@ -854,7 +815,7 @@ func TestInboundFieldTruncationAndTUICFields(t *testing.T) {
 			{"name": longName, "tag": longTag, "type": longTuicType, "port": 8443},
 		},
 		"users": []map[string]any{
-			{"name": "alice", "uuid": "550e8400-e29b-41d4-a716-446655440000", "tuic_pass": "pass123456"},
+			{"name": "alice", "uuid": "550e8400-e29b-41d4-a716-446655440000", "tuic_pass": "pass123456", "ss2022_pass": "TKNvIY1ASXkj1+pGGEDCJg==", "snell_userkey": "alice_snell_key_01"},
 		},
 	}
 	if err := AtomicJSON(statePath, state); err != nil {
@@ -869,6 +830,10 @@ func TestInboundFieldTruncationAndTUICFields(t *testing.T) {
 		dec.UseNumber()
 		if err := dec.Decode(&body); err != nil {
 			http.Error(w, `{"error":"bad json"}`, http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path == "/api/agent/preflight" {
+			json.NewEncoder(w).Encode(map[string]any{"protocol": 1, "node_id": center.nodeID, "status": "created"})
 			return
 		}
 		if r.URL.Path == "/api/agent/register" {
@@ -893,32 +858,10 @@ func TestInboundFieldTruncationAndTUICFields(t *testing.T) {
 	opts := Options{
 		AllowLoopbackHTTP: true,
 		Version:           "0.2.0-test",
-		HelperRunner: func(ctx context.Context, cfg map[string]any, action string, extra []string, timeout time.Duration) ([]byte, error) {
-			if action != "agent-inventory" {
-				return nil, agentErr("unexpected action: %s", action)
-			}
-			inv := map[string]any{
-				"users": state["users"],
-				"inbounds": []map[string]any{
-					{
-						"name":             longName,
-						"tag":              longTag,
-						"type":             longVlessType,
-						"port":             443,
-						"server":           longServer,
-						"sni":              longRealitySNI,
-						"public_key":       longPubKey,
-						"short_id":         longShortID,
-						"skip_cert_verify": false,
-					},
-				},
-			}
-			return store.CanonicalJSON(inv)
-		},
-		Stderr: ioDiscard{},
+		Stderr:            ioDiscard{},
 	}
 
-	if _, err := Join(context.Background(), cfgPath, regSrv.URL, "code-5555555555555555", "vps-trunc", "", opts); err != nil {
+	if _, err := Join(context.Background(), cfgPath, regSrv.URL, "code-5555555555555555", "vps-trunc", opts); err != nil {
 		t.Fatalf("Join: %v", err)
 	}
 
@@ -926,8 +869,8 @@ func TestInboundFieldTruncationAndTUICFields(t *testing.T) {
 	regMu.Lock()
 	rawInbs, _ := regPayload["inbounds"].([]any)
 	regMu.Unlock()
-	if len(rawInbs) != 1 {
-		t.Fatalf("expected 1 registered inbound, got %d", len(rawInbs))
+	if len(rawInbs) != 2 {
+		t.Fatalf("expected 2 registered inbounds, got %d", len(rawInbs))
 	}
 	regInb := rawInbs[0].(map[string]any)
 	wantLimits := map[string]int{

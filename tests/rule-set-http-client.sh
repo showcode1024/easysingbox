@@ -2,6 +2,7 @@
 # Run with bash tests/rule-set-http-client.sh. Requires jq, no network or live service.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+TEST_PLUS="${TEST_PLUS:-}"
 test_root="$(mktemp -d)"
 trap 'rm -rf -- "$test_root"' EXIT
 
@@ -9,14 +10,22 @@ trap 'rm -rf -- "$test_root"' EXIT
 (
   TEST_ROOT="$test_root"
   SOURCE_ONLY=1
-  source ./install-singbox-ysq.sh
+  source ./install-singbox.sh
   ACTION_WRITE_LOCKED=1
-  check_config_file() { jq -e . "$1" >/dev/null; }
+  render_config() {
+    if [ -n "$TEST_PLUS" ]; then
+      "$TEST_PLUS" config render > "$CONFIG_FILE"
+    else
+      (cd singbox-plus && go run ./cmd/singbox-plus config render) > "$CONFIG_FILE"
+    fi
+  }
   mkdir -p "$CONFIG_DIR"
   cat > "$STATE_FILE" <<'JSON'
 {
-  "users": [],
-  "ss2022_pass": "test-only",
+  "users": [
+    {"name":"myself","uuid":"550e8400-e29b-41d4-a716-446655440000","tuic_pass":"password01","ss2022_pass":"TKNvIY1ASXkj1+pGGEDCJg==","snell_userkey":"5e5f889d423e4eb4507717a5e0d4face"}
+  ],
+  "ss2022_pass": "iE4r2V8mKp1sQ9xLw7tZnA==",
   "nodes": [
     {"type":"ss2022-direct","tag":"filtered","port":20003,"block_cn":true},
     {"type":"ss2022-direct","tag":"unfiltered","port":20004}

@@ -5,13 +5,13 @@
 ### 1. 默认极速安装（推荐）
 指定端口并使用预设默认参数（默认 `41454` 端口；如需同时开启 SS-2022 / Snell v6 可附带 `ss2022=端口`、`snell=端口`）：
 ```bash
-curl -Ls -o install-singbox-ysq.sh https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox-ysq.sh && bash install-singbox-ysq.sh vless=41454 tuic=41454 -y
+curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox.sh && bash install-singbox.sh vless=41454 tuic=41454 -y
 ```
 
 ### 2. 仅安装核心与面板（按需在面板建节点）
-不带节点参数执行，将安装 `sing-box` 并初始化基础密钥，随后通过 `ysq` 面板按需添加节点与落地：
+不带节点参数执行，将安装 `sing-box` 并初始化基础密钥，随后通过 `sb` 面板按需添加节点与落地：
 ```bash
-curl -Ls -o install-singbox-ysq.sh https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox-ysq.sh && bash install-singbox-ysq.sh
+curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox.sh && bash install-singbox.sh
 ```
 
 ## 📖 命令行参数详解
@@ -24,7 +24,7 @@ curl -Ls -o install-singbox-ysq.sh https://raw.githubusercontent.com/showcode102
 | `snell` | `snell=41456` | 指定 Snell v6（TCP，固定 `mode: default`，可与 TUIC UDP 复用端口，不可与 VLESS/SS-2022 复用）节点端口（`10000-65535`，`0` 或不填表示不创建）。 |
 | `-y` / `--yes` | `-y` | **静默模式**：使用预设默认 UUID、Reality 密钥、SS-2022 密钥、Snell v6 PSK 与 SNI，跳过交互提问。不加 `-y` 时会询问是否全新生成随机密钥。 |
 
-> 已存在有效的 `/etc/sing-box/ysq-state.db` 时，重新运行安装脚本会自动沿用其中的密钥、节点、落地池与分流配置，不会覆盖。
+> 已存在有效的 `/etc/sing-box/state.db` 时，重新运行安装脚本会自动沿用其中的密钥、节点、落地池与分流配置，不会覆盖。
 
 ---
 
@@ -32,9 +32,9 @@ curl -Ls -o install-singbox-ysq.sh https://raw.githubusercontent.com/showcode102
 
 基于自编译 `sing-box`（内置 `with_quic` / `with_utls` / `with_clash_api` / `with_v2ray_api`）与单文件 Go 辅助工具 `singbox-plus` 的轻量部署与管理脚本，支持单机独立运行，也支持按需接入 [center-panel.py](center-panel.py) 网页中控。
 
-- **入站协议**：VLESS Reality (TCP) + TUIC v5 (UDP)（支持同端口 TCP/UDP 复用、多用户独立 UUID / TUIC 密码）+ **Shadowsocks 2022**（`2022-blake3-aes-128-gcm`，TCP+UDP，单用户 `myself`，独立于网页中控，支持直出 / 落地中转 / 主备切换，并可在「修改节点」中按节点开启路由层**禁 CN 源 IP**）+ **Snell v6**（TCP，固定 `mode: default`，可与 TUIC UDP 复用端口，单用户 `myself`，每节点独立 PSK，独立于网页中控，支持直出 / 落地中转 / 主备切换）。
+- **入站协议**：VLESS Reality (TCP) + TUIC v5 (UDP)（支持同端口 TCP/UDP 复用、多用户独立 UUID / TUIC 密码）+ **Shadowsocks 2022**（`2022-blake3-aes-128-gcm`，TCP+UDP，统一多用户体系，客户端密码为 `serverKey:userKey`，支持直出 / 落地中转 / 主备切换、中控同步/订阅与统计，并可在「修改节点」中按节点开启路由层**禁 CN 源 IP**）+ **Snell v6**（TCP，固定 `mode: default`，可与 TUIC UDP 复用端口，统一多用户体系，每节点独立 PSK、每人独立 `userkey`，支持直出 / 落地中转 / 主备切换、中控同步/订阅与统计）。
 - **独立落地节点池**：支持 **VLESS Reality**、**TUIC v5**、**SOCKS5**（免密 / 账密认证）、**Shadowsocks**（AEAD / SS-2022），支持手动配置或直接粘贴分享链接（`vless://`、`tuic://`、`socks5://`、`socks://`、`ss://`）由 `singbox-plus parse-landing` 自动识别解析。
-- **主备落地自动切换**：中转节点可配置主落地 + 备用落地，通过独立守护服务 `ysq-failover`（`singbox-plus failover`）持续探测，主落地故障自动切备，恢复后自动回切。
+- **主备落地自动切换**：中转节点可配置主落地 + 备用落地，通过独立守护服务 `singbox-failover`（`singbox-plus failover`）持续探测，主落地故障自动切备，恢复后自动回切。
 - **分流与流量统计**：支持域名直连 / 屏蔽及 sing-box Rule Set（JSON / SRS）；由 `singbox-plus stats` 直连本机 V2Ray API 实时按用户、按节点查看流量，无需额外安装 `grpcurl`。
 - **可选网页中控**：通过单文件 [center-panel.py](center-panel.py)（纯 Python 标准库 + SQLite）提供多节点统一用户管理、配额控制、订阅导出与行为日志审计。
 - **安全与轻量**：所有配置均先经 `sing-box check` 校验再原子替换，失败自动回滚；`sing-box` 日志输出统一由 `singbox-plus wrap` 托管并执行不可变分片轮转（单片 4 MiB，保留 2 个历史分片 + 1 个当前文件，上限约 12 MiB），无 `copytruncate` 竞态，也无需定时裁剪任务。
@@ -44,10 +44,10 @@ curl -Ls -o install-singbox-ysq.sh https://raw.githubusercontent.com/showcode102
 
 ## 🛠️ 管理面板快捷呼出
 
-安装完成后，在服务器终端任意路径输入 **`ysq`** 即可调出管理控制台：
+安装完成后，在服务器终端任意路径输入 **`sb`** 即可调出管理控制台：
 
 ```bash
-ysq
+sb
 ```
 
 ### 🖥️ 控制台界面预览
@@ -82,7 +82,7 @@ ysq
 ==============================
 ```
 
-> `11) sing-box 管理` 内包含：查看 sing-box 日志、重启 sing-box、刷新配置 IP、更新 sing-box 内核、更新面板、卸载 sing-box。
+> `11) sing-box 管理` 内包含：查看 sing-box 日志、重启 sing-box、关闭 sing-box、刷新配置 IP、更新 sing-box 内核、更新面板、开机自启（含崩溃自动拉起）、卸载 sing-box。
 
 ---
 
@@ -105,13 +105,21 @@ ysq
 
 ```bash
 # 首次初始化管理员（密码至少 12 位）
-python3 center-panel.py --init-admin admin --data-dir /var/lib/ysq-center
+python3 center-panel.py --init-admin admin --data-dir /var/lib/singbox-center
 
 # 启动服务（默认 127.0.0.1:8099）
-python3 center-panel.py --data-dir /var/lib/ysq-center --origin https://panel.example.com
+python3 center-panel.py --data-dir /var/lib/singbox-center --origin https://panel.example.com
+
+# 自动配置 Systemd / OpenRC 开机自启与崩溃自动拉起并立即启动（需 root）
+python3 center-panel.py --install-service --data-dir /var/lib/singbox-center --origin https://panel.example.com
+
+# 移除中控开机自启服务（保留数据目录）
+python3 center-panel.py --uninstall-service
 ```
 
-在网页中控新增服务器获取一次性接入码后，于节点终端执行 `ysq` → `10) 中控连接管理` → `1) HTTPS 连接中控` 粘贴 `HTTPS地址|接入码` 即可自动完成接入。
+> 节点侧（`sing-box`、`singbox-failover`、`singbox-agent`）同样自动配置 `systemd`（`Restart=always`/`on-failure` + `RestartSec=5s`，兼容 CentOS 7 systemd 219）或 OpenRC `supervise-daemon`（`respawn_delay=5`、`respawn_max=0`）实现开机自启与崩溃自动拉起；可随时在 `sb` → `11) sing-box 管理` → `7) 开机自启（含崩溃拉起）` 中查看状态、一键修复开启或关闭。
+
+在网页中控新增服务器获取一次性接入码后，于节点终端执行 `sb` → `10) 中控连接管理` → `1) HTTPS 连接中控` 粘贴 `HTTPS地址|接入码` 即可自动完成接入。
 
 ---
 
@@ -119,14 +127,14 @@ python3 center-panel.py --data-dir /var/lib/ysq-center --origin https://panel.ex
 
 | 路径 | 说明 |
 | :--- | :--- |
-| `/usr/local/bin/ysq` | 管理面板快捷入口命令 |
+| `/usr/local/bin/sb` | 管理面板快捷入口命令 |
 | `/usr/local/libexec/singbox-plus` | 单文件静态 Go 辅助工具（日志轮转 `wrap`、流量统计 `stats`、落地链接解析 `parse-landing`、主备切换 `failover`、可选中控 `agent`） |
 | `/etc/sing-box/config.json` | sing-box 服务端核心运行配置（日志输出至 stdout，由 `singbox-plus wrap` 托管） |
-| `/etc/sing-box/ysq-state.db` | 节点、落地池、用户及分流状态持久化存储库（JSON 格式，权限 `600`） |
+| `/etc/sing-box/state.db` | 节点、落地池、用户及分流状态持久化存储库（JSON 格式，权限 `600`） |
 | `/etc/sing-box/cert/` | TUIC v5 自签证书存放目录（基于 EC `prime256v1`） |
 | `/var/log/sing-box/` | sing-box 不可变分片日志目录（`sing-box.log` 及历史分片 `sing-box.<时间戳>-<序号>.log`，默认 4 MiB × 保留 2 个历史分片） |
-| `/var/lib/ysq-failover/status.json` | 主备落地故障切换状态文件（仅在配置备用落地时由 `singbox-plus failover` 更新） |
-| `/var/lib/ysq-agent/` | 可选中控 Agent 本地 `bbolt` 流量账本与行为缓存目录（仅在接入中控时创建） |
+| `/var/lib/singbox-failover/status.json` | 主备落地故障切换状态文件（仅在配置备用落地时由 `singbox-plus failover` 更新） |
+| `/var/lib/singbox-agent/` | 可选中控 Agent 本地 `bbolt` 流量账本与行为缓存目录（仅在接入中控时创建） |
 | `/root/singbox-node-info.txt` | 节点直链及参数信息汇总 |
 | `/root/singbox-nodes.yaml` | 预生成的 Clash YAML 代理配置文件 |
 

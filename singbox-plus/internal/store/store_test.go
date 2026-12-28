@@ -277,3 +277,63 @@ func TestLedgerConcurrentOpenPerOp(t *testing.T) {
 		t.Fatalf("concurrent op failed: %v", err)
 	}
 }
+func TestClockRollbackAndEnvelope(t *testing.T) {
+	l, err := OpenLedger(filepath.Join(t.TempDir(), "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Remember([]AliasEntry{{StatsKey: "a", UserID: "u"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := int64(1); i <= 3; i++ {
+		if _, err = l.Record("core", map[string]Counter{"a": {Uplink: i}}, 2000-i); err != nil {
+			t.Fatal(err)
+		}
+		if n, e := l.Package(2000-i, false); e != nil || n != 1 {
+			t.Fatal(n, e)
+		}
+		if b, e := l.BatchesFor(map[string]any{"inbounds": string(make([]byte, MaxBody/6-10)), "batches": []Batch{}}); e != nil || len(b) != 0 {
+			t.Fatal(b, e)
+		}
+		b, e := l.Batches()
+		if e != nil || len(b) != 1 {
+			t.Fatal(b, e)
+		}
+		if _, err = l.Acknowledge([]Ack{{b[0].Epoch, b[0].Seq}}, b); err != nil {
+			t.Fatal(err)
+		}
+		s, e := l.Summary()
+		if e != nil || s.PendingBatches != 0 || s.PendingBytes != 0 {
+			t.Fatal(s, e)
+		}
+	}
+}
+func TestRejectedKeptAndSkipped(t *testing.T) {
+	l, err := OpenLedger(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Remember([]AliasEntry{{StatsKey: "a", UserID: "u"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := int64(1); i < 4; i++ {
+		if _, err = l.Record("boot", map[string]Counter{"a": {Uplink: i}}, 200+i); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = l.Package(200+i, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := l.Batches()
+	if err != nil || len(b) != 3 {
+		t.Fatal(b, err)
+	}
+	if _, err = l.Confirm([]Ack{{b[1].Epoch, 2}}, map[Ack]string{{b[0].Epoch, 1}: "unknown"}, b); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := l.Batches()
+	s, _ := l.Summary()
+	if len(left) != 1 || left[0].Seq != 3 || s.Rejected != 1 || s.PendingBatches != 2 {
+		t.Fatal(s, left)
+	}
+}

@@ -28,7 +28,7 @@ func TestRunSubcommands(t *testing.T) {
 		t.Fatalf("failover mixing flags and positional args exit = %d, want 2", code)
 	}
 
-	missingCfg := filepath.Join(t.TempDir(), "nonexistent-ysq-agent.json")
+	missingCfg := filepath.Join(t.TempDir(), "nonexistent-singbox-agent.json")
 	if code := run([]string{"agent", "status", "--config", missingCfg}); code != 0 {
 		t.Fatalf("agent status (trailing --config) exit = %d, want 0", code)
 	}

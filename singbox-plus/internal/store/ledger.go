@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
 
 var (
+	bucketRejected     = []byte("rejected")
 	bucketMeta         = []byte("meta")
 	bucketAliases      = []byte("aliases")
 	bucketBaselines    = []byte("baselines")
@@ -78,23 +80,29 @@ type RecordResult struct {
 	Down      int64 `json:"down"`
 }
 
-// Summary matches the exact JSON fields returned by Ledger.summary() in ysq-agent.
+// Summary matches the exact JSON fields returned by Ledger.summary() in singbox-agent.
 type Summary struct {
-	LedgerEpoch     string        `json:"ledger_epoch"`
-	AppliedRevision int64         `json:"applied_revision"`
-	LastSampleAt    *int64        `json:"last_sample_at"`
-	LastSyncAt      *int64        `json:"last_sync_at"`
-	CollectorError  string        `json:"collector_error"`
-	ApplyError      string        `json:"apply_error"`
-	SyncError       string        `json:"sync_error"`
-	PendingBatches  int           `json:"pending_batches"`
-	UnpackagedRows  int           `json:"unpackaged_rows"`
-	Usage           []UsageRecord `json:"usage"`
+	Management, ManagedDigest, BatchError, Conflict string
+	TargetRevision, ErrorAt                         int64
+	Rejected                                        int
+	Pending                                         *Operation
+	LedgerEpoch                                     string        `json:"ledger_epoch"`
+	AppliedRevision                                 int64         `json:"applied_revision"`
+	LastSampleAt                                    *int64        `json:"last_sample_at"`
+	LastSyncAt                                      *int64        `json:"last_sync_at"`
+	CollectorError                                  string        `json:"collector_error"`
+	ApplyError                                      string        `json:"apply_error"`
+	SyncError                                       string        `json:"sync_error"`
+	PendingBytes                                    int64         `json:"pending_bytes"`
+	PendingBatches                                  int           `json:"pending_batches"`
+	UnpackagedRows                                  int           `json:"unpackaged_rows"`
+	Usage                                           []UsageRecord `json:"usage"`
 }
 
-// Ledger is a durable bbolt-backed byte-accounting ledger that opens and closes
-// bbolt per operation so CLI commands and the daemon coexist cleanly.
+// Ledger uses a single handle for the lifetime of a running coordinator.
 type Ledger struct {
+	dbMu        sync.RWMutex
+	db          *bolt.DB
 	logicalPath string
 	boltPath    string
 }
@@ -121,7 +129,7 @@ func OpenLedger(dbPath string) (*Ledger, error) {
 			bucketUsage,
 			bucketPendingUsage,
 			bucketOutbox,
-			bucketOutboxByID,
+			bucketOutboxByID, bucketRejected,
 		} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
@@ -217,11 +225,11 @@ func getMetaBool(b *bolt.Bucket, key string, def bool) bool {
 
 // MetaInt64 reads an int64 metadata key, returning def if absent.
 func (l *Ledger) MetaInt64(key string, def int64) (int64, error) {
-	db, err := openBolt(l.boltPath, true)
+	db, closeDB, err := l.open(true)
 	if err != nil {
 		return def, err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	val := def
 	err = db.View(func(tx *bolt.Tx) error {
@@ -233,11 +241,11 @@ func (l *Ledger) MetaInt64(key string, def int64) (int64, error) {
 
 // MetaBool reads a bool metadata key, returning def if absent.
 func (l *Ledger) MetaBool(key string, def bool) (bool, error) {
-	db, err := openBolt(l.boltPath, true)
+	db, closeDB, err := l.open(true)
 	if err != nil {
 		return def, err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	val := def
 	err = db.View(func(tx *bolt.Tx) error {
@@ -249,11 +257,11 @@ func (l *Ledger) MetaBool(key string, def bool) (bool, error) {
 
 // MetaString reads a string metadata key, returning def if absent.
 func (l *Ledger) MetaString(key, def string) (string, error) {
-	db, err := openBolt(l.boltPath, true)
+	db, closeDB, err := l.open(true)
 	if err != nil {
 		return def, err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	val := def
 	err = db.View(func(tx *bolt.Tx) error {
@@ -268,15 +276,21 @@ func (l *Ledger) SetMeta(values map[string]any) error {
 	if len(values) == 0 {
 		return nil
 	}
-	db, err := openBolt(l.boltPath, false)
+	db, closeDB, err := l.open(false)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	return db.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket(bucketMeta)
 		for k, v := range values {
+			if v == nil {
+				if err := meta.Delete([]byte(k)); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := putMetaTx(meta, k, v); err != nil {
 				return err
 			}
@@ -291,11 +305,11 @@ func (l *Ledger) Remember(entries []AliasEntry) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	db, err := openBolt(l.boltPath, false)
+	db, closeDB, err := l.open(false)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	return db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAliases)
@@ -324,11 +338,11 @@ func (l *Ledger) Remember(entries []AliasEntry) error {
 
 // Aliases returns all persisted alias entries.
 func (l *Ledger) Aliases() ([]AliasEntry, error) {
-	db, err := openBolt(l.boltPath, true)
+	db, closeDB, err := l.open(true)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	var result []AliasEntry
 	err = db.View(func(tx *bolt.Tx) error {
@@ -346,10 +360,19 @@ func (l *Ledger) Aliases() ([]AliasEntry, error) {
 }
 
 func pendingUsageKey(ts int64, userID string) []byte {
+	if ts < 0 {
+		ts = 0
+	}
 	return []byte(fmt.Sprintf("%020d:%s", ts, userID))
 }
 
 func outboxKey(createdAt, seq int64, epoch string) []byte {
+	if createdAt < 0 {
+		createdAt = 0
+	}
+	if seq < 0 {
+		seq = 0
+	}
 	return []byte(fmt.Sprintf("%020d:%020d:%s", createdAt, seq, epoch))
 }
 
@@ -360,11 +383,11 @@ func outboxIDKey(epoch string, seq int64) []byte {
 // Record commits a sampled counter snapshot for coreEpoch, computing monotonic deltas
 // and aggregating them into usage and 15-second pending_usage buckets.
 func (l *Ledger) Record(coreEpoch string, counters map[string]Counter, sampledAt int64) (RecordResult, error) {
-	db, err := openBolt(l.boltPath, false)
+	db, closeDB, err := l.open(false)
 	if err != nil {
 		return RecordResult{}, err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	var addedUp, addedDown int64
 	err = db.Update(func(tx *bolt.Tx) error {
@@ -387,7 +410,12 @@ func (l *Ledger) Record(coreEpoch string, counters map[string]Counter, sampledAt
 		}
 
 		for _, alias := range aliases {
-			c := counters[alias.StatsKey]
+			c, present := counters[alias.StatsKey]
+			if !present {
+				// Absent key from Stats API does not mean a counter moved backwards
+				// (e.g. inactive or just-removed user); keep existing baseline intact.
+				continue
+			}
 			up, down := c.Uplink, c.Downlink
 			if up < 0 || down < 0 {
 				return errors.New("negative traffic counter")
@@ -508,11 +536,11 @@ func (l *Ledger) Package(now int64, force bool) (int, error) {
 	if now == 0 {
 		now = time.Now().Unix()
 	}
-	db, err := openBolt(l.boltPath, false)
+	db, closeDB, err := l.open(false)
 	if err != nil {
 		return 0, err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	packaged := 0
 	err = db.Update(func(tx *bolt.Tx) error {
@@ -522,7 +550,7 @@ func (l *Ledger) Package(now int64, force bool) (int, error) {
 		bOutboxByID := tx.Bucket(bucketOutboxByID)
 
 		lastPackaged, _ := getMetaInt64(bMeta, "last_packaged_at", 0)
-		if !force && now-lastPackaged < BatchSeconds {
+		if !force && now >= lastPackaged && now-lastPackaged < BatchSeconds {
 			return nil
 		}
 
@@ -532,16 +560,23 @@ func (l *Ledger) Package(now int64, force bool) (int, error) {
 			return errors.New("invalid ledger batch sequence")
 		}
 
+		const maxBatchBytes = MaxBody - 65536
 		for i := 0; i < 16; i++ {
 			var rows []UsageRow
 			var keysToDelete [][]byte
+			batchSize := len(epoch) + 64
 			c := bPending.Cursor()
 			for k, v := c.First(); k != nil && len(rows) < 1000; k, v = c.Next() {
+				est := len(v) + 1
+				if len(rows) > 0 && batchSize+est > maxBatchBytes {
+					break
+				}
 				var row UsageRow
 				if err := json.Unmarshal(v, &row); err != nil {
 					return err
 				}
 				rows = append(rows, row)
+				batchSize += est
 				kc := make([]byte, len(k))
 				copy(kc, k)
 				keysToDelete = append(keysToDelete, kc)
@@ -558,6 +593,9 @@ func (l *Ledger) Package(now int64, force bool) (int, error) {
 			payload, err := CanonicalJSON(batch)
 			if err != nil {
 				return err
+			}
+			if len(payload) > maxBatchBytes {
+				return errors.New("single pending usage batch exceeds transport payload limit")
 			}
 			oKey := outboxKey(now, seq, epoch)
 			if err := bOutbox.Put(oKey, payload); err != nil {
@@ -583,22 +621,41 @@ func (l *Ledger) Package(now int64, force bool) (int, error) {
 	return packaged, err
 }
 
-// Batches returns up to 16 pending outbox batches bounded by MaxBody - 16384 bytes.
+// Batches returns the next upload, reserving the full encoded request envelope.
 func (l *Ledger) Batches() ([]Batch, error) {
-	db, err := openBolt(l.boltPath, true)
+	return l.BatchesFor(map[string]any{"batches": []Batch{}})
+}
+func (l *Ledger) BatchesFor(payload map[string]any) ([]Batch, error) {
+	raw, err := CanonicalJSON(payload)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	if len(raw) > MaxBody {
+		return nil, errors.New("sync metadata exceeds 2 MiB")
+	}
+	db, closeDB, err := l.open(true)
+	if err != nil {
+		return nil, err
+	}
+	defer closeDB()
 
 	result := make([]Batch, 0)
 	err = db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketOutbox)
-		size := 0
+		size := len(raw)
 		c := b.Cursor()
 		for k, v := c.First(); k != nil && len(result) < 16; k, v = c.Next() {
-			size += len(v) + 1
-			if size > MaxBody-16384 {
+			if tx.Bucket(bucketRejected).Get(k) != nil {
+				continue
+			}
+			size += len(v)
+			if len(result) > 0 {
+				size++
+			}
+			if size > MaxBody {
+				if len(result) == 0 && len(v) > MaxBody-65536 {
+					return errors.New("head-of-line outbox batch exceeds 2 MiB sync payload limit")
+				}
 				break
 			}
 			var batch Batch
@@ -614,6 +671,9 @@ func (l *Ledger) Batches() ([]Batch, error) {
 
 // Acknowledge validates that every acked (epoch, seq) was sent in this sync call and removes them from outbox.
 func (l *Ledger) Acknowledge(acks []Ack, sent []Batch) (int, error) {
+	return l.Confirm(acks, nil, sent)
+}
+func (l *Ledger) Confirm(acks []Ack, rejected map[Ack]string, sent []Batch) (int, error) {
 	allowed := make(map[Ack]struct{}, len(sent))
 	for _, b := range sent {
 		allowed[Ack{Epoch: b.Epoch, Seq: b.Seq}] = struct{}{}
@@ -628,19 +688,35 @@ func (l *Ledger) Acknowledge(acks []Ack, sent []Batch) (int, error) {
 		}
 		accepted[ack] = struct{}{}
 	}
-	if len(accepted) == 0 {
+	for k := range rejected {
+		if _, ok := allowed[k]; !ok {
+			return 0, ErrInvalidAck
+		}
+		if _, ok := accepted[k]; ok {
+			return 0, ErrInvalidAck
+		}
+	}
+	if len(accepted) == 0 && len(rejected) == 0 {
 		return 0, nil
 	}
 
-	db, err := openBolt(l.boltPath, false)
+	db, closeDB, err := l.open(false)
 	if err != nil {
 		return 0, err
 	}
-	defer db.Close()
+	defer closeDB()
 
+	removed := 0
 	err = db.Update(func(tx *bolt.Tx) error {
 		bOutbox := tx.Bucket(bucketOutbox)
 		bOutboxByID := tx.Bucket(bucketOutboxByID)
+		for ack, msg := range rejected {
+			if k := bOutboxByID.Get(outboxIDKey(ack.Epoch, ack.Seq)); k != nil {
+				if err := tx.Bucket(bucketRejected).Put(k, []byte(msg)); err != nil {
+					return err
+				}
+			}
+		}
 		for ack := range accepted {
 			idKey := outboxIDKey(ack.Epoch, ack.Seq)
 			if oKey := bOutboxByID.Get(idKey); oKey != nil {
@@ -650,6 +726,7 @@ func (l *Ledger) Acknowledge(acks []Ack, sent []Batch) (int, error) {
 				if err := bOutboxByID.Delete(idKey); err != nil {
 					return err
 				}
+				removed++
 			}
 		}
 		return nil
@@ -657,16 +734,16 @@ func (l *Ledger) Acknowledge(acks []Ack, sent []Batch) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return len(accepted), nil
+	return removed, nil
 }
 
-// Summary returns the full ledger status snapshot matching ysq-agent's schema.
+// Summary returns the full ledger status snapshot matching singbox-agent's schema.
 func (l *Ledger) Summary() (Summary, error) {
-	db, err := openBolt(l.boltPath, true)
+	db, closeDB, err := l.open(true)
 	if err != nil {
 		return Summary{}, err
 	}
-	defer db.Close()
+	defer closeDB()
 
 	out := Summary{
 		Usage: make([]UsageRecord, 0),
@@ -677,6 +754,21 @@ func (l *Ledger) Summary() (Summary, error) {
 		bOutbox := tx.Bucket(bucketOutbox)
 		bPending := tx.Bucket(bucketPendingUsage)
 
+		out.Management = getMetaString(bMeta, "management", "")
+		out.ManagedDigest = getMetaString(bMeta, "managed_digest", "")
+		out.Conflict = getMetaString(bMeta, "conflict", "")
+		out.TargetRevision, _ = getMetaInt64(bMeta, "target_revision", 0)
+		out.ErrorAt, _ = getMetaInt64(bMeta, "error_at", 0)
+		if raw := bMeta.Get([]byte("pending_op")); raw != nil {
+			if err := json.Unmarshal(raw, &out.Pending); err != nil {
+				return err
+			}
+		}
+		rejected := tx.Bucket(bucketRejected)
+		out.Rejected = rejected.Stats().KeyN
+		if _, v := rejected.Cursor().First(); v != nil {
+			out.BatchError = string(v)
+		}
 		out.LedgerEpoch = getMetaString(bMeta, "epoch", "")
 		out.AppliedRevision, _ = getMetaInt64(bMeta, "applied_revision", 0)
 		if v, ok := getMetaInt64(bMeta, "last_sample_at", 0); ok {
@@ -689,6 +781,9 @@ func (l *Ledger) Summary() (Summary, error) {
 		out.ApplyError = getMetaString(bMeta, "apply_error", "")
 		out.SyncError = getMetaString(bMeta, "sync_error", "")
 		out.PendingBatches = bOutbox.Stats().KeyN
+		if err := bOutbox.ForEach(func(_, v []byte) error { out.PendingBytes += int64(len(v)); return nil }); err != nil {
+			return err
+		}
 		out.UnpackagedRows = bPending.Stats().KeyN
 
 		return bUsage.ForEach(func(_, v []byte) error {

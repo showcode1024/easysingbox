@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/store"
 )
 
@@ -31,103 +32,28 @@ var (
 	bearerRe  = regexp.MustCompile(`(?i)bearer\s+\S+`)
 )
 
-// SystemPath resolves an absolute system path under YSQ_TEST_ROOT when set.
+// SystemPath resolves an absolute system path under TEST_ROOT when set.
 func SystemPath(p string) string {
-	root := os.Getenv("YSQ_TEST_ROOT")
-	if root == "" {
-		return p
-	}
-	return filepath.Join(root, strings.TrimLeft(p, "/"))
+	return paths.Resolve(p)
 }
 
-// DefaultConfigPath returns the default agent config path (honoring YSQ_TEST_ROOT).
-func DefaultConfigPath() string { return SystemPath("/etc/ysq-agent/config.json") }
+// DefaultConfigPath returns the default agent config path (honoring TEST_ROOT).
+func DefaultConfigPath() string { return paths.AgentConfig() }
 
-// DefaultDBPath returns the default ledger db path (honoring YSQ_TEST_ROOT).
-func DefaultDBPath() string { return SystemPath("/var/lib/ysq-agent/agent.db") }
+// DefaultDBPath returns the default ledger db path (honoring TEST_ROOT).
+func DefaultDBPath() string { return paths.AgentDB() }
 
-// DefaultScriptPath returns the default installer helper script path.
-func DefaultScriptPath() string { return SystemPath("/root/install-singbox-ysq.sh") }
-
-// DefaultStatePath returns the default sing-box ysq-state.db path.
-func DefaultStatePath() string { return SystemPath("/etc/sing-box/ysq-state.db") }
+// DefaultStatePath returns the default sing-box state.db path.
+func DefaultStatePath() string { return paths.StateFile() }
 
 // AtomicJSON writes value as canonical UTF-8 JSON with trailing newline atomically (mode 0600).
 func AtomicJSON(path string, value any) error {
-	parent, err := store.EnsurePrivateDir(path)
-	if err != nil {
-		return err
-	}
-	raw, err := store.CanonicalJSON(value)
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-
-	tmp, err := os.CreateTemp(parent, ".ysq-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	_ = tmp.Chmod(0o600)
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-
-	// Best-effort directory fsync (succeeds on Linux/Unix, ignored on Windows).
-	if df, err := os.Open(parent); err == nil {
-		_ = df.Sync()
-		_ = df.Close()
-	}
-	return nil
+	return fsutil.AtomicJSON(path, value, 0o600)
 }
 
 // ReadJSONMap reads a bounded JSON object (<= 8 MiB) from path using json.Number for integers.
 func ReadJSONMap(path string) (map[string]any, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	limit := int64(store.MaxBody * 4)
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, agentErr("local JSON file is too large")
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
-		return nil, err
-	}
-	m, ok := parsed.(map[string]any)
-	if !ok {
-		return nil, agentErr("expected a JSON object")
-	}
-	return m, nil
+	return fsutil.ReadJSONMap(path, int64(store.MaxBody*4))
 }
 
 // Redact strips known secrets, UUIDs, and Bearer tokens from message and bounds it to the last 900 runes.
@@ -142,6 +68,7 @@ func Redact(message string, cfg map[string]any) string {
 
 	if cfg != nil {
 		addSecret(cfg["node_token"])
+		addSecret(cfg["rebind_key"])
 		var users []any
 		if pending, ok := cfg["registration_payload"].(map[string]any); ok {
 			addSecret(pending["join_code"])
@@ -159,7 +86,7 @@ func Redact(message string, cfg map[string]any) string {
 		}
 		if statePath, ok := cfg["state_path"].(string); ok && statePath != "" {
 			if st, err := ReadJSONMap(statePath); err == nil {
-				for _, k := range []string{"uuid", "private_key", "short_id", "tuic_pass"} {
+				for _, k := range []string{"uuid", "private_key", "short_id", "tuic_pass", "snell_psk", "ss2022_pass", "failover_secret"} {
 					addSecret(st[k])
 				}
 				if su, ok := st["users"].([]any); ok {
@@ -180,6 +107,8 @@ func Redact(message string, cfg map[string]any) string {
 			if um, ok := u.(map[string]any); ok {
 				addSecret(um["uuid"])
 				addSecret(um["tuic_pass"])
+				addSecret(um["ss2022_pass"])
+				addSecret(um["snell_userkey"])
 			}
 		}
 	}
@@ -200,11 +129,7 @@ func Redact(message string, cfg map[string]any) string {
 	text = uuidAnyRe.ReplaceAllString(text, "[uuid]")
 	text = bearerRe.ReplaceAllString(text, "Bearer [redacted]")
 	text = strings.Join(strings.Fields(text), " ")
-	runes := []rune(text)
-	if len(runes) > 900 {
-		return string(runes[len(runes)-900:])
-	}
-	return text
+	return fsutil.TruncateRunes(text, 900)
 }
 
 // Log writes a UTC-timestamped redacted message to w (or os.Stderr if w is nil).

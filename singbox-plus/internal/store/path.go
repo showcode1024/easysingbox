@@ -5,15 +5,15 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
 )
 
 const (
@@ -36,42 +36,12 @@ var (
 
 // EnsurePrivateDir ensures the parent directory of path exists (mode 0700) and is not a symlink.
 func EnsurePrivateDir(path string) (string, error) {
-	parent := filepath.Dir(path)
-	if fi, err := os.Lstat(parent); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return "", errors.New("private data directory must not be a symlink")
-		}
-		if !fi.IsDir() {
-			return "", errors.New("private data directory path is not a directory")
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(parent, 0o700); err != nil {
-			return "", err
-		}
-	} else {
-		return "", err
-	}
-	if fi, err := os.Lstat(parent); err != nil {
-		return "", err
-	} else if fi.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("private data directory must not be a symlink")
-	}
-	return parent, nil
+	return fsutil.EnsurePrivateDir(path)
 }
 
 // RejectSymlink returns an error if path exists and is a symbolic link.
 func RejectSymlink(path string) error {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return errors.New("ledger must not be a symlink")
-	}
-	return nil
+	return fsutil.RejectSymlink(path)
 }
 
 // ResolveBoltPath returns the bbolt file path for dbPath.
@@ -88,7 +58,11 @@ func ResolveBoltPath(dbPath string) (string, error) {
 		return "", err
 	}
 
-	if isSQLiteFile(dbPath) {
+	isSQLite, err := isSQLiteFile(dbPath)
+	if err != nil {
+		return "", err
+	}
+	if isSQLite {
 		boltPath := dbPath + ".bolt"
 		if err := RejectSymlink(boltPath); err != nil {
 			return "", err
@@ -98,18 +72,26 @@ func ResolveBoltPath(dbPath string) (string, error) {
 	return dbPath, nil
 }
 
-func isSQLiteFile(path string) bool {
+func isSQLiteFile(path string) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return false, err
+	} else if !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("database path is not a regular file: %s", path)
+	}
 	buf := make([]byte, len(sqliteMagic))
 	n, err := io.ReadFull(f, buf)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return false
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return false, err
 	}
-	return n == len(sqliteMagic) && bytes.Equal(buf, sqliteMagic)
+	return n == len(sqliteMagic) && bytes.Equal(buf, sqliteMagic), nil
 }
 
 // ActivityBoltPath computes the scoped activity bbolt path from a resolved ledger path and scope.
@@ -137,23 +119,7 @@ func openBolt(path string, readOnly bool) (*bolt.DB, error) {
 // CanonicalJSON serializes value as compact UTF-8 JSON with recursively sorted keys
 // and HTML escaping disabled, matching Python's json.dumps(..., sort_keys=True, separators=(",",":"), ensure_ascii=False).
 func CanonicalJSON(v any) ([]byte, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	var normalized any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&normalized); err != nil {
-		return nil, err
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(normalized); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	return fsutil.CanonicalJSON(v)
 }
 
 // NewUUIDv4 generates a canonical lowercase RFC 4122 v4 UUID string.

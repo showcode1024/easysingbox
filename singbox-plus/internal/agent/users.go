@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/store"
 )
 
@@ -74,6 +75,8 @@ func ValidatedUsers(raw any, snapshots bool) ([]map[string]any, error) {
 	names := make(map[string]struct{}, len(slice))
 	ids := make(map[string]struct{}, len(slice))
 	creds := make(map[string]struct{}, len(slice))
+	ssKeys := make(map[string]struct{}, len(slice))
+	snellKeys := make(map[string]struct{}, len(slice))
 	result := make([]map[string]any, 0, len(slice))
 
 	for _, rawUser := range slice {
@@ -94,19 +97,37 @@ func ValidatedUsers(raw any, snapshots bool) ([]map[string]any, error) {
 		if !ok || !PasswordRe.MatchString(password) {
 			return nil, agentErr("Invalid TUIC credential")
 		}
+		ssPass, ok := user["ss2022_pass"].(string)
+		if !ok || !schema.IsValidSS2022Pass(ssPass) {
+			return nil, agentErr("Invalid SS-2022 credential")
+		}
+		snellKey, ok := user["snell_userkey"].(string)
+		if !ok || !schema.IsValidSnellUserKey(snellKey) {
+			return nil, agentErr("Invalid Snell userkey")
+		}
 		if _, dup := names[name]; dup {
 			return nil, agentErr("Duplicate name or UUID in node users")
 		}
 		if _, dup := creds[normalized]; dup {
 			return nil, agentErr("Duplicate name or UUID in node users")
 		}
+		if _, dup := ssKeys[ssPass]; dup {
+			return nil, agentErr("Duplicate SS-2022 key in node users")
+		}
+		if _, dup := snellKeys[snellKey]; dup {
+			return nil, agentErr("Duplicate Snell userkey in node users")
+		}
 		names[name] = struct{}{}
 		creds[normalized] = struct{}{}
+		ssKeys[ssPass] = struct{}{}
+		snellKeys[snellKey] = struct{}{}
 
 		item := map[string]any{
-			"name":      name,
-			"uuid":      normalized,
-			"tuic_pass": password,
+			"name":          name,
+			"uuid":          normalized,
+			"tuic_pass":     password,
+			"ss2022_pass":   ssPass,
+			"snell_userkey": snellKey,
 		}
 		if snapshots {
 			identity, ok := user["id"].(string)
@@ -129,7 +150,7 @@ func ValidatedUsers(raw any, snapshots bool) ([]map[string]any, error) {
 	return result, nil
 }
 
-// Fingerprint computes the SHA-256 hex digest of sorted canonical users, matching ysq-agent.py.
+// Fingerprint computes the SHA-256 hex digest of sorted canonical users.
 func Fingerprint(raw any) (string, error) {
 	normalized, err := ValidatedUsers(raw, false)
 	if err != nil {

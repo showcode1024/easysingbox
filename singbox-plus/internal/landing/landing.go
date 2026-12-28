@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
 )
 
 const (
@@ -290,7 +292,7 @@ func validateText(v any, field string, limit int, allowEmpty bool) (string, erro
 		return "", safeErr(field + " 格式无效")
 	}
 	for _, r := range s {
-		if r < 32 || r == 127 {
+		if r < 32 || r == 127 || (r >= 0x80 && r <= 0x9f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
 			return "", safeErr(field + " 格式无效")
 		}
 	}
@@ -305,7 +307,7 @@ func validateHost(v any) (string, error) {
 	if addr, parseErr := netip.ParseAddr(s); parseErr == nil && addr.Zone() == "" {
 		return addr.String(), nil
 	}
-	if strings.Contains(s, ":") || !hostRegexp.MatchString(s) || strings.Contains(s, "..") {
+	if err := schema.ValidateHost(s); err != nil {
 		return "", safeErr("地址格式无效")
 	}
 	return s, nil
@@ -440,6 +442,11 @@ func NormalizeJSON(raw []byte) (Config, error) {
 	return normalizeMap(m)
 }
 
+// NormalizeMap validates and normalizes a decoded landing JSON object.
+func NormalizeMap(value map[string]any) (Config, error) {
+	return normalizeMap(value)
+}
+
 func normalizeMap(value map[string]any) (Config, error) {
 	if value == nil {
 		return Config{}, safeErr("落地配置必须为 JSON 对象")
@@ -453,10 +460,19 @@ func normalizeMap(value map[string]any) (Config, error) {
 		}
 		kind = s
 	}
-	switch kind {
-	case "vless", "tuic", "socks", "shadowsocks":
-	default:
+	allowed := map[string]map[string]bool{
+		"vless":       {"id": true, "type": true, "server": true, "port": true, "display": true, "uuid": true, "sni": true, "public_key": true, "short_id": true, "fingerprint": true},
+		"tuic":        {"id": true, "type": true, "server": true, "port": true, "display": true, "uuid": true, "password": true, "sni": true, "congestion_control": true, "alpn": true, "insecure": true, "udp_relay_mode": true, "udp_over_stream": true},
+		"socks":       {"id": true, "type": true, "server": true, "port": true, "display": true, "username": true, "password": true},
+		"shadowsocks": {"id": true, "type": true, "server": true, "port": true, "display": true, "method": true, "password": true},
+	}[kind]
+	if allowed == nil {
 		return Config{}, safeErr("仅支持 VLESS Reality、TUIC v5、SOCKS5 和 Shadowsocks")
+	}
+	for k := range value {
+		if !allowed[k] {
+			return Config{}, safeErr("落地配置包含不支持的字段")
+		}
 	}
 
 	port, err := parsePort(value["port"])
@@ -689,8 +705,14 @@ func normalizeMap(value map[string]any) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if method == "none" && password != "" {
+		return Config{}, safeErr("Shadowsocks none 模式不接受密码")
+	}
 	if keyLen, is2022 := ss2022KeyLen[method]; is2022 {
 		parts := strings.Split(password, ":")
+		if len(parts) > 2 {
+			return Config{}, safeErr("SS-2022 密钥格式无效")
+		}
 		for _, part := range parts {
 			if part == "" {
 				return Config{}, safeErr("SS-2022 密钥格式无效")

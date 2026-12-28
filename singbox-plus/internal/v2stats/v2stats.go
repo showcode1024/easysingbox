@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
@@ -21,6 +24,32 @@ const (
 	MaxResponseBytes = 8 << 20
 	queryStatsPath   = "/v2ray.core.app.stats.command.StatsService/QueryStats"
 )
+
+var (
+	sharedTransportOnce sync.Once
+	sharedClient        *http.Client
+)
+
+func getClient() *http.Client {
+	sharedTransportOnce.Do(func() {
+		var protocols http.Protocols
+		protocols.SetUnencryptedHTTP2(true)
+		tr := &http.Transport{
+			Protocols:             &protocols,
+			Proxy:                 nil,
+			IdleConnTimeout:       60 * time.Second,
+			ResponseHeaderTimeout: 10 * time.Second,
+		}
+		sharedClient = &http.Client{
+			Transport: tr,
+			Timeout:   10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	})
+	return sharedClient
+}
 
 // Stat represents a single V2Ray traffic statistic entry.
 // Value is serialized as a quoted string to match proto3 / grpcurl JSON output.
@@ -55,21 +84,20 @@ func Query(ctx context.Context, addr string) (*QueryStatsResponse, error) {
 	if addr == "" {
 		addr = DefaultAddr
 	}
-
-	var protocols http.Protocols
-	protocols.SetUnencryptedHTTP2(true)
-
-	transport := &http.Transport{
-		Protocols: &protocols,
-		Proxy:     nil,
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.ContainsAny(host, "/?#@\\") {
+		return nil, fmt.Errorf("invalid V2Ray API address: %q", addr)
 	}
-	defer transport.CloseIdleConnections()
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid V2Ray API port: %q", addr)
+	}
 
-	client := &http.Client{Transport: transport}
+	client := getClient()
 
 	// Uncompressed empty QueryStatsRequest{reset: false} = 5 zero bytes.
 	reqBody := []byte{0, 0, 0, 0, 0}
-	endpoint := "http://" + addr + queryStatsPath
+	endpoint := "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + queryStatsPath
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("build gRPC request: %w", err)
@@ -84,6 +112,11 @@ func Query(ctx context.Context, addr string) (*QueryStatsResponse, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("unexpected HTTP status %d from V2Ray API", resp.StatusCode)
+	}
+
 	// Read body fully before inspecting resp.Trailer.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
@@ -91,10 +124,6 @@ func Query(ctx context.Context, addr string) (*QueryStatsResponse, error) {
 	}
 	if len(body) > MaxResponseBytes {
 		return nil, fmt.Errorf("gRPC response exceeds %d bytes", MaxResponseBytes)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected HTTP status %d from V2Ray API", resp.StatusCode)
 	}
 
 	grpcStatus := resp.Trailer.Get("Grpc-Status")
