@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	DefaultUpdateRepo = "showcode1024/singbox-auto"
+	DefaultUpdateRepo = "showcode1024/easysingbox"
 	maxUpdateBytes    = 64 * 1024 * 1024
 )
 

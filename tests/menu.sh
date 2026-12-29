@@ -73,11 +73,17 @@ trap 'rm -rf -- "$root"' EXIT
   create_landing_inline(){ echo landing_new; }
   add_node_wizard <<< $'1\n\ny\n2\n1'
   grep -q -- '--landing landing_b --backup landing_a' "$root/action"
-  modify_node_wizard <<< $'1\n\n\nlanding\nlanding_b\nnew\n'
-  grep -q -- '--landing landing_b --backup landing_new' "$root/action"
+  modify_node_wizard <<< $'1\n3\n2\nlanding_b\nnew\n0' || test $? -eq "$CANCEL_RC"
+  grep -q -- '--outbound landing --landing landing_b --backup landing_new' "$root/action"
   rm "$root/action"
-  if modify_node_wizard <<< $'1\n\n\n2'; then exit 1; fi
-  if modify_node_wizard <<< $'1\n0'; then exit 1; fi
+  rc=0
+  modify_node_wizard <<< $'1\n3\n9\n0' || rc=$?
+  test "$rc" = "$CANCEL_RC"
+  test ! -f "$root/action"
+  rc=0
+  modify_node_wizard <<< $'1\n1\n0\n0' || rc=$?
+  test "$rc" = "$CANCEL_RC"
+  test ! -f "$root/action"
   if add_node_wizard <<< $'1\n\ny\n3\n'; then exit 1; fi
   test ! -f "$root/action"
   detect_public_ip(){ echo 203.0.113.1; }
@@ -99,23 +105,21 @@ trap 'rm -rf -- "$root"' EXIT
   test "$(show_traffic_stats)" = stats
   features='stats [--table]  state node-edit --index N [--name NAME]'
   test "$(show_traffic_stats)" = "stats --table --state $STATE_FILE"
-  modify_node_wizard <<< $'1\n\n\ndirect\n日本专线'
+  modify_node_wizard <<< $'1\n4\n日本专线\n0' || test $? -eq "$CANCEL_RC"
   grep -q -- '--name 日本专线' "$root/action"
-  # Forward node menu: add (default tcp+udp / explicit tcp / cancel) and edit.
-  features='state node-add --type forward --port P --target HOST --target-port TP [--proto tcp+udp]  state node-edit --index N [--name NAME]'
+  # Forward node menu: default tcp+udp with no protocol prompt, and option-based edit.
+  features='state node-add --type forward --port P --target HOST --target-port TP  state node-edit --index N [--name NAME]'
   rm -f "$root/action"
-  add_node_wizard <<< $'5\n\n\n198.51.100.8\n443'
-  grep -Fxq 'node-add --type forward --port 10000 --proto tcp+udp --target 198.51.100.8 --target-port 443' "$root/action"
-  add_node_wizard <<< $'5\n2\n\nrelay.example.org\n8443'
-  grep -Fxq 'node-add --type forward --port 10000 --proto tcp --target relay.example.org --target-port 8443' "$root/action"
+  add_node_wizard <<< $'5\n\n198.51.100.8\n443'
+  grep -Fxq 'node-add --type forward --port 10000 --target 198.51.100.8 --target-port 443' "$root/action"
   rm -f "$root/action"
   rc=0
-  add_node_wizard <<< $'5\n0' || rc=$?
+  add_node_wizard <<< $'5\n\n0' || rc=$?
   test "$rc" = "$CANCEL_RC"
   test ! -f "$root/action"
   echo '{"nodes":[{"type":"forward","protocol":"tcp+udp","port":10000,"target":"198.51.100.8","target_port":443}]}' > "$STATE_FILE"
-  modify_node_wizard <<< $'1\n20000\n198.51.100.9\n9443\nudp\n中转入口'
-  grep -Fxq 'node-edit --index 1 --port 20000 --target 198.51.100.9 --target-port 9443 --proto udp --name 中转入口' "$root/action"
+  modify_node_wizard <<< $'1\n1\n20000\n2\n198.51.100.9\n3\n9443\n4\n中转入口\n0' || test $? -eq "$CANCEL_RC"
+  grep -Fxq 'node-edit --index 1 --name 中转入口' "$root/action"
 )
 
 (

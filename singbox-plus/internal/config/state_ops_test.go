@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/inventory"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/v2stats"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/inventory"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/v2stats"
 )
 
 func newTestStateOps(t *testing.T) (StateOps, *fakeService) {
@@ -659,7 +659,7 @@ func TestForwardNodeCRUDRenderIsolationAndExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	table := FormatNodesTable(st)
-	if !strings.Contains(table, "转发:relay.example.org:8443 (tcp+udp)") || !strings.Contains(table, "转发:198.51.100.3:5353 (udp)") {
+	if !strings.Contains(table, "转发:relay.example.org:8443") || !strings.Contains(table, "转发:198.51.100.3:5353") || strings.Contains(table, "(tcp+udp)") || strings.Contains(table, "(udp)") {
 		t.Fatalf("unexpected node table:\n%s", table)
 	}
 
@@ -681,7 +681,7 @@ func TestForwardNodeCRUDRenderIsolationAndExport(t *testing.T) {
 	if strings.Contains(string(yamlBytes), "relay.example.org") || strings.Contains(string(yamlBytes), "DNS转发") {
 		t.Fatalf("forward node leaked into Clash YAML:\n%s", yamlBytes)
 	}
-	if !strings.Contains(string(fullInfo), "纯转发 (TCP+UDP)") || !strings.Contains(string(fullInfo), "relay.example.org:8443") {
+	if !strings.Contains(string(fullInfo), "类型: 端口转发\n") || !strings.Contains(string(fullInfo), "relay.example.org:8443") || strings.Contains(string(fullInfo), "(TCP+UDP)") {
 		t.Fatalf("full info missing forward summary:\n%s", fullInfo)
 	}
 	userInfo, userYAML, err := Export(st, p, "myself")

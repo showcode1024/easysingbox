@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/model"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/schema"
 )
 
 // CreateNode adds a new unjoined node and returns a one-time join code.

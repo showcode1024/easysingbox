@@ -16,14 +16,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/activity"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/config"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/inventory"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/v2stats"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/activity"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/config"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/inventory"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/model"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/schema"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/v2stats"
 )
 
 const (

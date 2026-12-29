@@ -23,8 +23,8 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/center"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/center"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/fsutil"
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".

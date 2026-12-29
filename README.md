@@ -1,16 +1,16 @@
-# 🚀 sing-box 一键安装与管理面板
+# 🚀 EasySingbox — sing-box 一键安装与管理面板
 
 ## 📦 快速安装
 
 ### 1. 默认极速安装（推荐）
 指定端口并使用预设默认参数（如需同时开启 SS-2022 / Snell v6 可附带 `ss2022=端口`、`snell=端口`）：
 ```bash
-curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox.sh && bash install-singbox.sh vless=41454 tuic=41454 -y
+curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/easysingbox/main/install-singbox.sh && bash install-singbox.sh vless=41454 tuic=41454 -y
 ```
 
 ### 2. 仅安装核心与面板（按需在面板建节点）
 ```bash
-curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/singbox-auto/main/install-singbox.sh && bash install-singbox.sh
+curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/easysingbox/main/install-singbox.sh && bash install-singbox.sh
 ```
 
 ## 📖 命令行参数详解
@@ -27,7 +27,7 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
 
 同时指定多个协议时，脚本会一次性校验并应用全部节点。端口冲突时，本批次不会添加任何节点。
 
-在 `sb` 中修改 VLESS 或 TUIC 的 SNI、SS-2022 服务端密钥只影响所选节点。未单独设置的节点继续沿用全局默认值。修改端口或切换直出与中转时，自动生成的标签会同步更新。切换出口时自动名称会同步调整，手动改名后保留自定义名称。主备落地可输入序号、ID 或 `new` 新建。刷新展示地址时，填写域名或地区探测失败会保留原有地区。
+在 `sb` 中，「添加节点」支持 `1) VLESS Reality`、`2) TUIC v5`、`3) SS-2022`、`4) Snell v6` 以及 `5) 端口转发`（默认 `tcp+udp`，仅本机管理，不进入中控和订阅，入站流量可在 `8) 流量统计` 查看）。「修改节点」改为按选项逐项修改，可连续修改多项后输入 `0` 返回。修改 VLESS 或 TUIC 的 SNI、SS-2022 服务端密钥只影响所选节点，未单独设置的节点继续沿用全局默认值。修改端口或切换直出与中转时，自动生成的标签会同步更新，手动改名后保留自定义名称。主备落地可输入序号、ID 或 `new` 新建。刷新展示地址时，填写域名或地区探测失败会保留原有地区。
 
 ### 3. 更新面板与旧版保护
 
@@ -69,7 +69,7 @@ sb
 
 ```text
 ==============================
- sing-box 管理面板  v2026.12.29.8
+ sing-box 管理面板  v2026.12.29.9
 ==============================
 1)  查看节点直链
 2)  查看 Clash YAML

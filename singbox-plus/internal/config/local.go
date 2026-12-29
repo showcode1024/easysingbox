@@ -8,9 +8,9 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/schema"
 )
 
 // Lock acquires the shared sing-box config lock (honoring inherited FD 9 from install-singbox.sh).

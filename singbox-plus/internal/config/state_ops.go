@@ -12,10 +12,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
-	landingpkg "github.com/showcode1024/singbox-auto/singbox-plus/internal/landing"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/fsutil"
+	landingpkg "github.com/showcode1024/easysingbox/singbox-plus/internal/landing"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/schema"
 )
 
 const (

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 2026.12.29.8; required when publish=true)'
+        description: 'Release version (e.g. 2026.12.29.9; required when publish=true)'
         required: false
         default: ''
         type: string
@@ -210,7 +210,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --retry 3 -fsSL --max-time 120 -o core.tar.gz \
-            https://github.com/showcode1024/singbox-auto/releases/download/v1.14.11/sing-box-1.14.11-linux-amd64.tar.gz
+            https://github.com/showcode1024/easysingbox/releases/download/v1.14.11/sing-box-1.14.11-linux-amd64.tar.gz
           echo 'b485c12009c880d8584198d9a3243c041ba089d402781a9656299de0b5afc6a4  core.tar.gz' | sha256sum -c -
           tar -xzf core.tar.gz --strip-components=1 -C out sing-box-1.14.11-linux-amd64/sing-box
           sudo bash tests/runtime-linux.sh out/singbox-plus out/sing-box

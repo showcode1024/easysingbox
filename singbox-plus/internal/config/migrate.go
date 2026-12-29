@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
 )
 
 var unsafeLabel = regexp.MustCompile("[^a-zA-Z0-9]")

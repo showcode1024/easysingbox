@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/failover"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/failover"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/schema"
 )
 
 // FormatNodesTable formats state nodes as an aligned CJK-aware table.
@@ -25,7 +25,7 @@ func FormatNodesTable(st object) string {
 	for i, n := range nodes {
 		out := "直出"
 		if protocol(n) == "forward" {
-			out = fmt.Sprintf("转发:%s:%d (%s)", str(n, "target"), targetPort(n), nodeNetwork(n))
+			out = fmt.Sprintf("转发:%s:%d", str(n, "target"), targetPort(n))
 		} else if str(n, "outbound_type") == "landing" {
 			disp := str(pool[str(n, "landing_id")], "display")
 			if disp == "" {

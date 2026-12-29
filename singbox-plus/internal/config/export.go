@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/subscription"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/model"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/schema"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/subscription"
 )
 
 const header = `mixed-port: 7890
@@ -136,8 +136,8 @@ func Export(s object, p Paths, selected string) ([]byte, []byte, error) {
 	for _, n := range nodes {
 		if protocol(n) == "forward" {
 			if selected == "" {
-				fmt.Fprintf(&info, "==============================\n节点: %s\n类型: 纯转发 (%s)\n监听端口: %d\n目标地址: %s:%d\n\n",
-					n["name"], strings.ToUpper(nodeNetwork(n)), port(n), n["target"], targetPort(n))
+				fmt.Fprintf(&info, "==============================\n节点: %s\n类型: 端口转发\n监听端口: %d\n目标地址: %s:%d\n\n",
+					n["name"], port(n), n["target"], targetPort(n))
 			}
 			continue
 		}

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/model"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/schema"
 )
 
 func genSS2022Pass() string {

@@ -5,9 +5,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/v2stats"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/model"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/v2stats"
 )
 
 func trafficBytes(n int64) string {

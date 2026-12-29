@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.8"
+VERSION="2026.12.29.9"
 INSTALLER_NAME="install-singbox.sh"
 
-SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
+SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.29.8}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.29.9}"
 
 MIN_NODE_PORT=10000
 VLESS_DIRECT_PORT=20001
@@ -1016,7 +1016,7 @@ resolve_landing_id() {
 add_node_wizard() {
   need_state
   step "添加节点"
-  local t_choice kind proto="tcp" port out_choice landing_id="" backup_id="" psk="" block_cn="" p_choice="" target="" target_port=""
+  local t_choice kind proto="tcp" port out_choice landing_id="" backup_id="" psk="" block_cn="" target="" target_port=""
   local -a flags=()
   echo "1) VLESS Reality"
   echo "2) TUIC v5"
@@ -1031,14 +1031,10 @@ add_node_wizard() {
   if [ "$kind" = "forward" ]; then
     ensure_singbox_plus || return 1
     if ! singbox_plus_supports 'state node-add .*--target'; then
-      err "当前 singbox-plus 版本较旧，请先执行「更新面板」升级后再添加纯转发节点。"
+      err "当前 singbox-plus 版本较旧，请先执行「更新面板」升级后再添加端口转发节点。"
       return 1
     fi
-    read_line "转发协议 1) TCP+UDP  2) TCP  3) UDP [1，0 取消]: " p_choice || return $?
-    case "${p_choice:-1}" in
-      1) proto=tcp+udp ;; 2) proto=tcp ;; 3) proto=udp ;; 0) return "$CANCEL_RC" ;; *) err "转发协议选项无效。"; return 1 ;;
-    esac
-    port="$(ask_free_port "$proto")" || return $?
+    port="$(ask_free_port "tcp+udp")" || return $?
     read_line "目标地址（IP 或域名，0 取消）: " target || return $?
     [ -n "$target" ] && [ "$target" != "0" ] || return "$CANCEL_RC"
     read_line "目标端口（1-65535，0 取消）: " target_port || return $?
@@ -1047,9 +1043,8 @@ add_node_wizard() {
       err "目标端口必须为 1-65535。"
       return 1
     fi
-    flags=(--type forward --port "$port" --proto "$proto" --target "$target" --target-port "$target_port")
-    state_cli node-add "${flags[@]}" >/dev/null || return 1
-    ok "纯转发节点已添加并生效。"
+    state_cli node-add --type forward --port "$port" --target "$target" --target-port "$target_port" >/dev/null || return 1
+    ok "端口转发节点已添加并生效。"
     return 0
   fi
   [ "$kind" = "tuic" ] && proto=udp
@@ -1082,7 +1077,9 @@ add_node_wizard() {
 modify_node_wizard() {
   need_state
   step "修改节点"
-  local count idx port sni out_mode lid bak psk ss_key block_cn node_type cur_out name
+  local count idx node_type node_name node_port cur_out out_label cur_target cur_tport
+  local choice port sni ss_key psk out_choice lid bak cn_choice block_cn name
+  local opt_cn="" opt_name="" has_name=0
   local -a flags=()
   count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
   if [ "$count" -eq 0 ]; then
@@ -1096,78 +1093,156 @@ modify_node_wizard() {
     err "节点序号无效: $idx"
     return 1
   fi
-  node_type="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].type // ""' "$STATE_FILE")"
-  cur_out="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].outbound_type // "direct"' "$STATE_FILE")"
-  flags=(--index "$idx")
-  read_line "新端口（留空不改）: " port || return $?
-  if [ -n "$port" ] && { ! [[ "$port" =~ ^[1-9][0-9]{4}$ ]] || [ "$port" -gt 65535 ]; }; then
-    err "端口必须为 ${MIN_NODE_PORT}-65535。"
-    return 1
-  fi
-  [ -z "$port" ] || flags+=(--port "$port")
-  if [ "$node_type" = "forward" ]; then
-    local f_target="" f_tport="" f_proto=""
-    read_line "新目标地址（留空不改）: " f_target || return $?
-    [ -z "$f_target" ] || flags+=(--target "$f_target")
-    read_line "新目标端口（1-65535，留空不改）: " f_tport || return $?
-    if [ -n "$f_tport" ]; then
-      if ! [[ "$f_tport" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$f_tport" -gt 65535 ]; then
-        err "目标端口必须为 1-65535。"
-        return 1
+  if singbox_plus_supports 'state node-edit .*--name'; then has_name=1; fi
+
+  while true; do
+    node_name="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].name // ""' "$STATE_FILE")"
+    node_port="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].port // ""' "$STATE_FILE")"
+    node_type="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].type // ""' "$STATE_FILE")"
+    cur_out="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].outbound_type // "direct"' "$STATE_FILE")"
+    flags=(--index "$idx")
+    echo
+    if [ "$node_type" = "forward" ]; then
+      cur_target="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].target // ""' "$STATE_FILE")"
+      cur_tport="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].target_port // ""' "$STATE_FILE")"
+      echo "当前节点: ${node_name} | 端口 ${node_port} | 转发:${cur_target}:${cur_tport}"
+      echo "1) 端口"
+      echo "2) 目标地址"
+      echo "3) 目标端口"
+      [ "$has_name" = 1 ] && echo "4) 名称"
+      echo "0) 返回"
+      read_line "选择修改项: " choice || return "$CANCEL_RC"
+      case "$choice" in
+        1)
+          read_line "新端口 [10000-65535，0 取消]: " port || return "$CANCEL_RC"
+          [ -n "$port" ] && [ "$port" != "0" ] || continue
+          if ! [[ "$port" =~ ^[1-9][0-9]{4}$ ]] || [ "$port" -gt 65535 ]; then
+            err "端口必须为 ${MIN_NODE_PORT}-65535。"
+            continue
+          fi
+          flags+=(--port "$port") ;;
+        2)
+          read_line "新目标地址（0 取消）: " cur_target || return "$CANCEL_RC"
+          [ -n "$cur_target" ] && [ "$cur_target" != "0" ] || continue
+          flags+=(--target "$cur_target") ;;
+        3)
+          read_line "新目标端口 [1-65535，0 取消]: " cur_tport || return "$CANCEL_RC"
+          [ -n "$cur_tport" ] && [ "$cur_tport" != "0" ] || continue
+          if ! [[ "$cur_tport" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$cur_tport" -gt 65535 ]; then
+            err "目标端口必须为 1-65535。"
+            continue
+          fi
+          flags+=(--target-port "$cur_tport") ;;
+        4)
+          [ "$has_name" = 1 ] || { warn "输入错误。"; continue; }
+          read_line "新名称（0 取消）: " name || return "$CANCEL_RC"
+          [ -n "$name" ] && [ "$name" != "0" ] || continue
+          flags+=(--name "$name") ;;
+        0|"") return "$CANCEL_RC" ;;
+        *) warn "输入错误。"; continue ;;
+      esac
+      if state_cli node-edit "${flags[@]}"; then
+        ok "端口转发节点已修改并生效。"
       fi
-      flags+=(--target-port "$f_tport")
+      continue
     fi
-    read_line "新转发协议 tcp / udp / tcp+udp（留空不改）: " f_proto || return $?
-    case "$f_proto" in
-      ""|tcp|udp|tcp+udp) ;;
-      *) err "转发协议必须为 tcp、udp 或 tcp+udp。"; return 1 ;;
+
+    out_label="直出"
+    [ "$cur_out" = "landing" ] && out_label="落地中转"
+    echo "当前节点: ${node_name} | 端口 ${node_port} | ${out_label}"
+    echo "1) 端口"
+    if [[ "$node_type" == vless* || "$node_type" == tuic* ]]; then
+      echo "2) SNI"
+    elif [[ "$node_type" == ss2022* ]]; then
+      echo "2) 服务端密钥"
+    elif [[ "$node_type" == snell* ]]; then
+      echo "2) Snell PSK"
+    fi
+    echo "3) 出口与落地"
+    opt_cn=""; opt_name=""
+    if [[ "$node_type" == ss2022* ]]; then
+      opt_cn="4"
+      echo "4) 禁 CN"
+      [ "$has_name" = 1 ] && { opt_name="5"; echo "5) 名称"; }
+    else
+      [ "$has_name" = 1 ] && { opt_name="4"; echo "4) 名称"; }
+    fi
+    echo "0) 返回"
+    read_line "选择修改项: " choice || return "$CANCEL_RC"
+    case "$choice" in
+      1)
+        read_line "新端口 [10000-65535，0 取消]: " port || return "$CANCEL_RC"
+        [ -n "$port" ] && [ "$port" != "0" ] || continue
+        if ! [[ "$port" =~ ^[1-9][0-9]{4}$ ]] || [ "$port" -gt 65535 ]; then
+          err "端口必须为 ${MIN_NODE_PORT}-65535。"
+          continue
+        fi
+        flags+=(--port "$port") ;;
+      2)
+        if [[ "$node_type" == vless* || "$node_type" == tuic* ]]; then
+          read_line "新 SNI（0 取消）: " sni || return "$CANCEL_RC"
+          [ -n "$sni" ] && [ "$sni" != "0" ] || continue
+          flags+=(--sni "$sni")
+        elif [[ "$node_type" == ss2022* ]]; then
+          read_line "新 SS-2022 服务端密钥（0 取消）: " ss_key || return "$CANCEL_RC"
+          [ -n "$ss_key" ] && [ "$ss_key" != "0" ] || continue
+          flags+=(--ss2022-key "$ss_key")
+        elif [[ "$node_type" == snell* ]]; then
+          read_line "新 Snell PSK（0 取消）: " psk || return "$CANCEL_RC"
+          [ -n "$psk" ] && [ "$psk" != "0" ] || continue
+          flags+=(--psk "$psk")
+        else
+          warn "输入错误。"; continue
+        fi ;;
+      3)
+        echo "1) 直出"
+        echo "2) 落地中转"
+        echo "0) 取消"
+        read_line "选择出口模式: " out_choice || return "$CANCEL_RC"
+        case "$out_choice" in
+          1) flags+=(--outbound direct) ;;
+          2)
+            flags+=(--outbound landing)
+            state_cli list-landings
+            read_line "主落地序号或 ID（new 新建，留空不改，0 取消）: " lid || return "$CANCEL_RC"
+            [ "$lid" != "0" ] || continue
+            if [ -n "$lid" ]; then
+              lid="$(resolve_landing_id "$lid")" || continue
+              flags+=(--landing "$lid")
+            elif [ "$cur_out" != "landing" ]; then
+              err "切换到中转需要指定主落地。"
+              continue
+            fi
+            read_line "备落地序号或 ID（new 新建，none 清除，留空不改，0 取消）: " bak || return "$CANCEL_RC"
+            [ "$bak" != "0" ] || continue
+            if [ -n "$bak" ]; then
+              bak="$(resolve_landing_id "$bak")" || continue
+              flags+=(--backup "$bak")
+            fi ;;
+          0|"") continue ;;
+          *) warn "输入错误。"; continue ;;
+        esac ;;
+      0|"") return "$CANCEL_RC" ;;
+      *)
+        if [ -n "$opt_cn" ] && [ "$choice" = "$opt_cn" ]; then
+          read_line "1) 开启  2) 关闭  0) 取消: " cn_choice || return "$CANCEL_RC"
+          case "$cn_choice" in
+            1) block_cn=true ;; 2) block_cn=false ;; 0|"") continue ;; *) warn "输入错误。"; continue ;;
+          esac
+          flags+=(--block-cn "$block_cn")
+        elif [ -n "$opt_name" ] && [ "$choice" = "$opt_name" ]; then
+          read_line "新名称（0 取消）: " name || return "$CANCEL_RC"
+          [ -n "$name" ] && [ "$name" != "0" ] || continue
+          flags+=(--name "$name")
+        else
+          warn "输入错误。"; continue
+        fi ;;
     esac
-    [ -z "$f_proto" ] || flags+=(--proto "$f_proto")
-    if singbox_plus_supports 'state node-edit .*--name'; then
-      read_line "新节点名称（留空保留）: " name || return $?
-      [ -z "$name" ] || flags+=(--name "$name")
+    if state_cli node-edit "${flags[@]}"; then
+      sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
+      ok "节点已修改并生效。"
     fi
-    state_cli node-edit "${flags[@]}" || return 1
-    ok "纯转发节点已修改并生效。"
-    return 0
-  fi
-  if [[ "$node_type" == vless* || "$node_type" == tuic* ]]; then
-    read_line "新 SNI（仅此节点，留空不改）: " sni || return $?
-    [ -z "$sni" ] || flags+=(--sni "$sni")
-  elif [[ "$node_type" == ss2022* ]]; then
-    read_line "新 SS-2022 服务端密钥（仅此节点，留空不改）: " ss_key || return $?
-    [ -z "$ss_key" ] || flags+=(--ss2022-key "$ss_key")
-  elif [[ "$node_type" == snell* ]]; then
-    read_line "新 Snell PSK（留空不改）: " psk || return $?
-    [ -z "$psk" ] || flags+=(--psk "$psk")
-  fi
-  read_line "出口模式 direct / landing（留空不改，当前 ${cur_out}）: " out_mode || return $?
-  case "$out_mode" in ""|direct|landing) ;; *) err "出口模式必须为 direct 或 landing。"; return 1 ;; esac
-  [ -z "$out_mode" ] || flags+=(--outbound "$out_mode")
-  if [ "$out_mode" = "landing" ] || { [ -z "$out_mode" ] && [ "$cur_out" = "landing" ]; }; then
-    state_cli list-landings
-    read_line "主落地序号或 ID（new 新建，留空不改）: " lid || return $?
-    lid="$(resolve_landing_id "$lid")" || return $?
-    if [ -z "$lid" ] && [ "$cur_out" != landing ]; then
-      err "切换到中转需要指定主落地。"
-      return 1
-    fi
-    [ -z "$lid" ] || flags+=(--landing "$lid")
-    read_line "备落地序号或 ID（new 新建，none 清除，留空不改）: " bak || return $?
-    bak="$(resolve_landing_id "$bak")" || return $?
-    [ -z "$bak" ] || flags+=(--backup "$bak")
-  fi
-  if [[ "$node_type" == ss2022* ]]; then
-    read_line "SS-2022 禁 CN（true / false，留空不改）: " block_cn || return $?
-    [ -z "$block_cn" ] || flags+=(--block-cn "$block_cn")
-  fi
-  if "$SINGBOX_PLUS_BIN" --help 2>/dev/null | grep -q 'state node-edit .*--name'; then
-    read_line "新节点名称（留空保留，自动名称随出口模式变化）: " name || return $?
-    [ -z "$name" ] || flags+=(--name "$name")
-  fi
-  state_cli node-edit "${flags[@]}" || return 1
-  sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
-  ok "节点已修改并生效。"
+  done
 }
 
 delete_node_wizard() {

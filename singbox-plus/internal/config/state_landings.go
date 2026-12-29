@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	landingpkg "github.com/showcode1024/singbox-auto/singbox-plus/internal/landing"
+	landingpkg "github.com/showcode1024/easysingbox/singbox-plus/internal/landing"
 )
 
 func landingToMap(c landingpkg.Config, id, display string) object {

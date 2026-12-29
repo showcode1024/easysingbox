@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/agent"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/v2stats"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/agent"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/model"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/v2stats"
 )
 
 type noopService struct{ epoch string }

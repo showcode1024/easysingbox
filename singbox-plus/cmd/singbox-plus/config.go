@@ -8,10 +8,10 @@ import (
 	"io"
 	"os"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/agent"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/config"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/agent"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/config"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
 )
 
 func sampleBeforeRestart(ctx context.Context) error {

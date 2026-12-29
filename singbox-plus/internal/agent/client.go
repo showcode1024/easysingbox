@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/model"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
 )
 
 // ErrUnauthorized means the center explicitly revoked the node credential.

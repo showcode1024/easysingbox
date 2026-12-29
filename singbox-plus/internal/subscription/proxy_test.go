@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/model"
 )
 
 func TestSharedExport(t *testing.T) {

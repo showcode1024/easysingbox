@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/schema"
 )
 
 // UserInput holds fields for creating or updating a local user.

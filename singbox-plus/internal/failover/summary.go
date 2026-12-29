@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
 )
 
 // Snapshot reads once per listing or sync, only for nodes with a backup.

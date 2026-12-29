@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/agent"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/config"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/failover"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/landing"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/logrot"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/v2stats"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/agent"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/config"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/failover"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/fsutil"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/landing"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/logrot"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/paths"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/v2stats"
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
@@ -73,8 +73,8 @@ Commands:
   config [normalize|render|info|yaml|write|apply|recover|restart]  Render or apply local state
   state <subcommand> [flags]              Manage sb.json (init/validate/list/CRUD/set-ip)
   state node-add-batch [--defaults] type=port ...  Add direct nodes and apply once
-  state node-add --type forward --port P --target HOST --target-port TP [--proto tcp+udp]
-  state node-edit --index N [--name NAME] [--proto P] [--target HOST] [--target-port TP]
+  state node-add --type forward --port P --target HOST --target-port TP
+  state node-edit --index N [--name NAME] [--target HOST] [--target-port TP]
   state landing-edit --index N [--json-stdin] [--display NAME]  Edit or rename a landing
   agent [opts] <subcommand> [sub-flags]   Run or manage the HTTPS center node agent
 

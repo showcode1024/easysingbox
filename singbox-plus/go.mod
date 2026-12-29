@@ -1,4 +1,4 @@
-module github.com/showcode1024/singbox-auto/singbox-plus
+module github.com/showcode1024/easysingbox/singbox-plus
 
 go 1.26.0
 

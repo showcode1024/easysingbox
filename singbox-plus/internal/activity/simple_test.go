@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/showcode1024/singbox-auto/singbox-plus/internal/logrot"
+	"github.com/showcode1024/easysingbox/singbox-plus/internal/logrot"
 )
 
 func TestAggregatorScanBasicAndRotation(t *testing.T) {
