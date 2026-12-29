@@ -23,11 +23,11 @@ func (s *Store) monthPeriod(today time.Time, selected string) (map[string]any, s
 	var oldest sql.NullString
 	_ = s.DB.QueryRow("SELECT MIN(date) FROM traffic_daily").Scan(&oldest)
 	firstStr := today.Format("2006-01-02")
-	if oldest.Valid && oldest.String > cutoff && oldest.String < firstStr {
-		firstStr = oldest.String
-	} else if !oldest.Valid || oldest.String < cutoff {
-		if cutoff < firstStr {
+	if oldest.Valid {
+		if oldest.String < cutoff {
 			firstStr = cutoff
+		} else if oldest.String < firstStr {
+			firstStr = oldest.String
 		}
 	}
 	firstDate, err := time.Parse("2006-01-02", firstStr)
@@ -122,7 +122,7 @@ func (s *Store) Overview() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var totalUsers, enabledUsers int
+	var totalUsers, enabledUsers, quotaBlockedUsers int
 	uRows, err := s.DB.Query("SELECT id,enabled FROM users")
 	if err != nil {
 		return nil, err
@@ -132,7 +132,12 @@ func (s *Store) Overview() (map[string]any, error) {
 		var en int
 		if uRows.Scan(&id, &en) == nil {
 			totalUsers++
-			if en != 0 && !quotas[id].QuotaBlocked {
+			if en == 0 {
+				continue
+			}
+			if quotas[id].QuotaBlocked {
+				quotaBlockedUsers++
+			} else {
 				enabledUsers++
 			}
 		}
@@ -147,6 +152,7 @@ func (s *Store) Overview() (map[string]any, error) {
 		"timezone_offset":       offset,
 		"users":                 totalUsers,
 		"enabled_users":         enabledUsers,
+		"quota_blocked_users":   quotaBlockedUsers,
 		"nodes":                 activeNodes,
 		"online_nodes":          onlineNodes,
 		"pending_nodes":         pendingNodes,

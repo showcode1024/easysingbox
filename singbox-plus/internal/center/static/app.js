@@ -225,8 +225,8 @@ function nodeBadge(node) {
   if (node.status === 'deleted') return badge('已归档', 'gray');
   if (node.status === 'detached') return badge('已解绑', 'gray');
   if (node.status === 'unjoined') return badge('等待接入', 'gray');
-  if (node.last_error) return badge('应用失败', 'red');
-  if (!node.online) return badge('中控离线', 'gray');
+  if (node.last_error) return badge('运行/采集异常', 'red');
+  if (!node.online) return badge('节点离线', 'gray');
   if (node.revision !== node.applied_revision) return badge('待同步', 'amber');
   return badge('已同步');
 }
@@ -282,7 +282,7 @@ function renderOverview() {
       <div class="card metric-primary"><div class="metric-title">累计用户流量<span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 16 11 10l4 4 5-8M15 6h5v5M4 4v16h16"/></svg></span></div><div class="metric-value">${bytes(o.lifetime.total)}</div>${trafficDirections(o.lifetime)}</div>
       <div class="card"><div class="metric-title">今日流量<span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg></span></div><div class="metric-value">${bytes(o.today.total)}</div>${trafficDirections(o.today)}</div>
       <div class="card"><div class="metric-title">在线服务器<span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="7" rx="2"/><rect x="3.5" y="13.5" width="17" height="7" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg></span></div><div class="metric-value">${o.online_nodes}<small>/ ${o.nodes} 台</small></div>${o.pending_nodes ? `<div class="metric-note">${o.pending_nodes} 台待接入</div>` : ''}</div>
-      <div class="card"><div class="metric-title">代理用户<span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.25"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3.25 3.25 0 0 1 0 6.5M17.5 14a5 5 0 0 1 3.5 4.75V20"/></svg></span></div><div class="metric-value">${o.users}<small>位</small></div><div class="metric-note"><strong>${o.enabled_users} 位启用</strong> · ${o.users - o.enabled_users} 位禁用</div></div>
+      <div class="card"><div class="metric-title">代理用户<span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.25"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3.25 3.25 0 0 1 0 6.5M17.5 14a5 5 0 0 1 3.5 4.75V20"/></svg></span></div><div class="metric-value">${o.users}<small>位</small></div><div class="metric-note"><strong>${o.enabled_users} 位启用</strong>${o.quota_blocked_users ? ` · ${o.quota_blocked_users} 位额度用尽` : ''} · ${o.users - o.enabled_users - (o.quota_blocked_users || 0)} 位禁用</div></div>
     </div>
     <div class="section-grid">
       <section class="card"><div class="card-head"><div><h3>近 7 天流量</h3></div></div><div id="overview-chart"></div></section>
@@ -771,7 +771,7 @@ async function showSubscription(uid, update = null) {
 function userForm(user = null) {
   const active = state.nodes.filter(n => n.status === 'active');
   const credField = (label, id, name, val) => user
-    ? `<label>${label}<div class="password-wrap"><input id="${id}" name="${name}" type="password" value="${esc(val || '')}" autocomplete="new-password" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="留空自动生成"><button type="button" data-action="show-secret" data-target="${id}">显示</button></div></label>`
+    ? `<label>${label}<div class="password-wrap"><input id="${id}" name="${name}" type="password" value="${esc(val || '')}" autocomplete="new-password" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="留空保持不变"><button type="button" data-action="show-secret" data-target="${id}">显示</button></div></label>`
     : `<label>${label}<input id="${id}" name="${name}" type="text" value="" autocomplete="off" spellcheck="false" placeholder="留空自动生成"></label>`;
   modal(user ? '编辑用户' : '新增用户', `<form id="user-form" class="form-grid" data-id="${esc(user?.id || '')}" autocomplete="off">
     <label>用户名<input name="name" value="${esc(user?.name || '')}" pattern="[A-Za-z0-9]{1,32}" maxlength="32" required autocomplete="off" spellcheck="false" placeholder="例如 alice"><p class="form-help">1–32 位英文字母或数字。</p></label>

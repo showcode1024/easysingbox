@@ -151,3 +151,61 @@ func TestRevisionOnAssignmentChangesAndDelete(t *testing.T) {
 	}
 	check(1)
 }
+
+func TestOverviewQuotaBucketsAndEmptyMonths(t *testing.T) {
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Empty traffic_daily must only list the current month.
+	usersResp, err := s.ListUsers("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	period := usersResp["period"].(map[string]any)
+	months := period["months"].([]string)
+	if len(months) != 1 || months[0] != period["latest_month"] {
+		t.Fatalf("empty months = %v, want [%v]", months, period["latest_month"])
+	}
+
+	// Overview buckets (enabled / quota_blocked / disabled) must be mutually exclusive.
+	node, err := s.CreateNode("n", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.Join(model.JoinRequest{Protocol: model.ProtocolVersion, JoinCode: node["join_code"].(string)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(name string, enabled bool, quota int64) string {
+		u, err := s.SaveUser(map[string]any{"name": name, "enabled": enabled, "quota_bytes": quota, "quota_period": "total", "node_ids": []any{j.NodeID}}, "admin", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u["id"].(string)
+	}
+	save("active", true, 0)
+	blockedEnabled := save("blockedEnabled", true, 100)
+	blockedDisabled := save("blockedDisabled", false, 100)
+	save("disabled", false, 0)
+	today := nowDate(480).Format("2006-01-02")
+	_, err = s.Sync(model.SyncRequest{
+		Protocol: model.ProtocolVersion, NodeID: j.NodeID, ReportID: "r1",
+		TrafficDelta: []model.TrafficDelta{
+			{UserID: blockedEnabled, Date: today, Up: 100},
+			{UserID: blockedDisabled, Date: today, Up: 100},
+		},
+	}, j.NodeToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov, err := s.Overview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov["users"] != 4 || ov["enabled_users"] != 1 || ov["quota_blocked_users"] != 1 {
+		t.Fatalf("unexpected overview buckets: users=%v enabled=%v quota_blocked=%v", ov["users"], ov["enabled_users"], ov["quota_blocked_users"])
+	}
+}

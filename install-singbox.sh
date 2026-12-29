@@ -1335,7 +1335,7 @@ refresh_ip_wizard() {
       warn "地区探测失败，保留原有地区。"
     fi
   fi
-  state_cli set-ip --ip "$ip" --ip-version "$ip_ver" "${location[@]}" || return 1
+  state_cli set-ip --ip "$ip" --ip-version "$ip_ver" ${location[@]+"${location[@]}"} || return 1
   ok "已刷新展示 IP 与导出文件（未重启 sing-box）。"
 }
 
@@ -1573,7 +1573,7 @@ valid_agent_join_code() {
 
 agent_join_wizard() {
   need_state
-  local line url code import_ans res imported skipped
+  local line url code import_ans res imported skipped was_active=0
   local -a flags=()
   read_line "粘贴 HTTPS地址|一次性接入码，回车取消: " line || return $?
   [ -n "$line" ] || return "$CANCEL_RC"
@@ -1586,8 +1586,14 @@ agent_join_wizard() {
     y|yes) flags+=(--import-local) ;;
   esac
   install_agent_bundle || return 1
+  if agent_service_is_active; then
+    was_active=1
+  fi
   agent_service_stop
-  if ! res="$(printf '%s\n' "$code" | agent_cli join --url="$url" --code-stdin "${flags[@]}")"; then
+  if ! res="$(printf '%s\n' "$code" | agent_cli join --url="$url" --code-stdin ${flags[@]+"${flags[@]}"})"; then
+    if [ "$was_active" = 1 ] && agent_binding_present; then
+      agent_service_start || warn "原 Agent 未能自动恢复，请检查服务状态。"
+    fi
     warn "接入未完成，请核对地址与接入码。"
     return 1
   fi
@@ -1957,7 +1963,7 @@ install_wizard() {
     fi
     loc_info="$(detect_location "$ip")"
     IFS='|' read -r cc flag loc <<<"$loc_info"
-    state_cli init "${init_flags[@]}" --server-ip "$ip" --ip-version "$ip_ver" --country "$cc" --flag "$flag" --loc "$loc" --sni "$sni" || die "初始化 sb.json 失败。"
+    state_cli init ${init_flags[@]+"${init_flags[@]}"} --server-ip "$ip" --ip-version "$ip_ver" --country "$cc" --flag "$flag" --loc "$loc" --sni "$sni" || die "初始化 sb.json 失败。"
   fi
 
   local entry
