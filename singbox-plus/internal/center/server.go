@@ -31,7 +31,7 @@ var (
 	userPathRe       = regexp.MustCompile(`^/api/admin/users/(u_[0-9a-f]{32})$`)
 	userSubPathRe    = regexp.MustCompile(`^/api/admin/users/(u_[0-9a-f]{32})/subscription$`)
 	nodePathRe       = regexp.MustCompile(`^/api/admin/nodes/(n_[0-9a-f]{32})$`)
-	nodeActionPathRe = regexp.MustCompile(`^/api/admin/nodes/(n_[0-9a-f]{32})/(revoke|restore|join-code)$`)
+	nodeActionPathRe = regexp.MustCompile(`^/api/admin/nodes/(n_[0-9a-f]{32})/(revoke|restore|join-code|users)$`)
 )
 
 // Server serves the center-panel web UI, admin API, subscriptions, and protocol v2 agent endpoints.
@@ -592,6 +592,16 @@ func (s *Server) dispatchAdminMutate(w http.ResponseWriter, r *http.Request, ses
 				s.writeJSON(w, 200, map[string]any{"ok": true, "status": "detached"})
 			case "join-code":
 				v, err := s.Store.ReissueJoin(m[1], actor)
+				if err != nil {
+					return err
+				}
+				s.writeJSON(w, 200, v)
+			case "users":
+				arr, ok := data["user_ids"].([]any)
+				if !ok {
+					return apiErr(400, "授权用户列表格式不正确")
+				}
+				v, err := s.Store.SetNodeUsers(m[1], arr, actor)
 				if err != nil {
 					return err
 				}

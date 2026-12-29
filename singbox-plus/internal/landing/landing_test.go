@@ -56,6 +56,22 @@ func TestParseVLESSReality3xUI(t *testing.T) {
 	if string(raw2) != want {
 		t.Fatalf("JSON(type=raw) =\n%s\nwant =\n%s", string(raw2), want)
 	}
+
+	// 3x-ui / v2rayN Reality links with xtls-rprx-vision-udp443 and empty no-op transport params.
+	udp443Link := "vless://550e8400-e29b-41d4-a716-446655440000@203.0.113.10:443" +
+		"?type=tcp&security=reality&pbk=" + pbk +
+		"&fp=chrome&sni=www.example.com&sid=aabb1122&flow=xtls-rprx-vision-udp443&host=&path=&alpn=&serviceName=&mode=&authority="
+	cfg3, err := ParseLink(udp443Link)
+	if err != nil {
+		t.Fatalf("ParseLink(udp443+empty-noops): %v", err)
+	}
+	raw3, err := cfg3.MarshalCanonicalJSON()
+	if err != nil {
+		t.Fatalf("MarshalCanonicalJSON(udp443): %v", err)
+	}
+	if string(raw3) != want {
+		t.Fatalf("JSON(udp443) =\n%s\nwant =\n%s", string(raw3), want)
+	}
 }
 
 func TestParseVLESSValidationErrors(t *testing.T) {
@@ -79,6 +95,12 @@ func TestParseVLESSValidationErrors(t *testing.T) {
 		{"bad-header-type", base + "&headerType=http"},
 		{"bad-allow-insecure", base + "&allowInsecure=1"},
 		{"spx-too-long", base + "&spx=" + strings.Repeat("a", 257)},
+		{"non-empty-path", base + "&path=/ws"},
+		{"non-empty-host", base + "&host=cdn.example.com"},
+		{"non-empty-alpn", base + "&alpn=h2"},
+		{"non-empty-service-name", base + "&serviceName=grpc"},
+		{"non-empty-mode", base + "&mode=gun"},
+		{"non-empty-authority", base + "&authority=auth.example.com"},
 	}
 
 	for _, tc := range cases {
@@ -138,13 +160,18 @@ func TestParseTUICv5(t *testing.T) {
 
 	t.Run("camel-case-params-and-slash-in-password", func(t *testing.T) {
 		link := "tuic://550e8400-e29b-41d4-a716-446655440000:pa/ss@tuic.example.com:8443/" +
-			"?congestionControl=BBR&alpn=&udpRelayMode=QUIC&disableSni=0&reduce_rtt=0&udpOverStream=0"
+			"?congestionControl=BBR&alpn=&udpRelayMode=QUIC&disableSni=0&reduce_rtt=0&udpOverStream=0&tfo=0"
 		cfg, err := ParseLink(link)
 		if err != nil {
 			t.Fatalf("ParseLink: %v", err)
 		}
 		if cfg.Password != "pa/ss" || cfg.CongestionControl != "bbr" || cfg.UDPRelayMode != "quic" || len(cfg.ALPN) != 1 || cfg.ALPN[0] != "h3" {
 			t.Fatalf("unexpected cfg: %+v", cfg)
+		}
+		for _, okTFO := range []string{"tfo=", "tfo=false", "tfo=0"} {
+			if _, err := ParseLink("tuic://550e8400-e29b-41d4-a716-446655440000:pw@tuic.example.com:8443?" + okTFO); err != nil {
+				t.Fatalf("expected %s to be accepted: %v", okTFO, err)
+			}
 		}
 	})
 
@@ -156,6 +183,8 @@ func TestParseTUICv5(t *testing.T) {
 			"tuic://550e8400-e29b-41d4-a716-446655440000:pw@tuic.example.com:8443?reduce_rtt=1",
 			"tuic://550e8400-e29b-41d4-a716-446655440000:pw@tuic.example.com:8443?alpn=h3,%20h2",
 			"tuic://550e8400-e29b-41d4-a716-446655440000:pw@tuic.example.com:8443?version=4",
+			"tuic://550e8400-e29b-41d4-a716-446655440000:pw@tuic.example.com:8443?tfo=1",
+			"tuic://550e8400-e29b-41d4-a716-446655440000:pw@tuic.example.com:8443?tfo=true",
 		}
 		for _, link := range badLinks {
 			if _, err := ParseLink(link); err == nil {
@@ -298,6 +327,9 @@ func TestParseShadowsocks(t *testing.T) {
 		okLinks := []string{
 			"ss://2022-blake3-aes-256-gcm:" + k1 + ":" + k2 + "@198.51.100.5:33005/?type=raw&security=none&headerType=none&uot=0#node",
 			"ss://2022-blake3-aes-256-gcm%3A" + enc.Replace(k1) + "%3A" + enc.Replace(k2) + "@198.51.100.5:33005?type=tcp&plugin=",
+			"ss://2022-blake3-aes-256-gcm:" + k1 + ":" + k2 + "@198.51.100.5:33005?udp=1&tfo=0",
+			"ss://2022-blake3-aes-256-gcm:" + k1 + ":" + k2 + "@198.51.100.5:33005?udp=true&tfo=false",
+			"ss://2022-blake3-aes-256-gcm:" + k1 + ":" + k2 + "@198.51.100.5:33005?udp=0&tfo=",
 		}
 		for _, l := range okLinks {
 			got, err := ParseLink(l)
@@ -337,6 +369,9 @@ func TestParseShadowsocks(t *testing.T) {
 			"ss://aes-128-gcm:pw@198.51.100.5:8388?type=tcp&security=tls",
 			"ss://aes-128-gcm:pw@198.51.100.5:8388?type=tcp&headerType=http",
 			"ss://aes-128-gcm:pw@198.51.100.5:8388?uot=1",
+			"ss://aes-128-gcm:pw@198.51.100.5:8388?tfo=1",
+			"ss://aes-128-gcm:pw@198.51.100.5:8388?tfo=true",
+			"ss://aes-128-gcm:pw@198.51.100.5:8388?udp=invalid",
 			"ss://aes-128-gcm:pw@198.51.100.5:8388?foo=bar",
 			"ss://aes-128-gcm:pw@198.51.100.5:8388?type=tcp&transport=tcp",
 			"ss://aes-128-gcm:pw@198.51.100.5:8388/ws",

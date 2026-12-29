@@ -19,7 +19,7 @@ import (
 
 var (
 	namePlaceholderRe  = regexp.MustCompile(`\{\{(server|inbound|username|index)\}\}`)
-	clashPlaceholderRe = regexp.MustCompile(`\{\{(proxies|proxy_names|subscription_name|group_name|proxy_groups|rules)\}\}`)
+	clashPlaceholderRe = regexp.MustCompile(`(?m)(^[ \t]*\{\{proxy_names_yaml\}\})|\{\{(proxies|proxy_names|proxy_names_yaml|subscription_name|group_name|proxy_groups|rules)\}\}`)
 )
 
 type subUser struct {
@@ -289,9 +289,23 @@ func (s *Store) RenderSubscription(token, kind, userAgent, accept string) ([]byt
 		subNameJSON, _ := json.Marshal(u.subName)
 		groupNameJSON, _ := json.Marshal(groupName)
 		ruleJSON, _ := json.Marshal("MATCH," + groupName)
+		formatProxyNamesYAML := func(indent string) string {
+			if indent == "" {
+				indent = "      "
+			}
+			lines := make([]string, 0, len(proxyNames))
+			for _, n := range proxyNames {
+				q, _ := json.Marshal(n)
+				lines = append(lines, indent+"- "+string(q))
+			}
+			return strings.Join(lines, "\n")
+		}
 		tmpl := DefaultClashTemplate
 		_ = s.DB.QueryRow("SELECT value FROM settings WHERE key='clash_template'").Scan(&tmpl)
 		rendered := clashPlaceholderRe.ReplaceAllStringFunc(tmpl, func(m string) string {
+			if strings.HasSuffix(m, "{{proxy_names_yaml}}") {
+				return formatProxyNamesYAML(strings.TrimSuffix(m, "{{proxy_names_yaml}}"))
+			}
 			switch m {
 			case "{{proxies}}":
 				return strings.Join(proxyLines, "\n")

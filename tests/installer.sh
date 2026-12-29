@@ -74,13 +74,137 @@ FAKE
   detect_location(){ echo 'JP|JP|Tokyo'; }
   state_cli(){ echo "state $*" >> "$root/calls"; }
   config_cli(){ echo "config $*" >> "$root/calls"; }
+  # Legacy singbox-plus without --defaults must omit --defaults even with -y.
+  singbox_plus_supports(){ return 1; }
   install_wizard
   grep -q '^state init --defaults ' "$root/calls"
+  test "$(grep -E '^state node-add|^config apply' "$root/calls")" = 'state node-add-batch vless=20001 tuic=20001 ss2022=20002 snell=20003'
+  # New singbox-plus advertising --defaults passes --defaults when -y is set.
+  singbox_plus_supports(){ return 0; }
+  : > "$root/calls"
+  install_wizard
+  test "$(grep -E '^state node-add|^config apply' "$root/calls")" = 'state node-add-batch --defaults vless=20001 tuic=20001 ss2022=20002 snell=20003'
+  CLI_YES=0
+  : > "$root/calls"
+  install_wizard
   test "$(grep -E '^state node-add|^config apply' "$root/calls")" = 'state node-add-batch vless=20001 tuic=20001 ss2022=20002 snell=20003'
   CLI_VLESS_PORT=0 CLI_TUIC_PORT=0 CLI_SS2022_PORT=0 CLI_SNELL_PORT=0
   : > "$root/calls"
   install_wizard
   test "$(grep -E '^state node-add|^config apply' "$root/calls")" = 'config apply'
+)
+
+# 4-part version detection, core/panel update prompts, and Rule Set format auto-detection.
+(
+  TEST_ROOT="$root/misc" SOURCE_ONLY=1
+  source ./install-singbox.sh
+  SERVICE_MANAGER=test
+  TMPDIR="$root"
+  mkdir -p "$CONFIG_DIR" "$(dirname "$INSTALLER_FILE")" "$(dirname "$CORE_BIN_FILE")" "$(dirname "$SINGBOX_PLUS_BIN")"
+
+  # get_latest_version: /releases/latest redirect with 4-part version
+  curl(){
+    case "$*" in
+      *"/releases/latest"*) printf 'https://github.com/org/repo/releases/tag/v1.14.3.2' ;;
+      *) return 1 ;;
+    esac
+  }
+  test "$(get_latest_version org/repo v)" = "1.14.3.2"
+
+  # get_latest_version: /tags fallback with mixed 3-part and 4-part numeric sorting
+  curl(){
+    case "$*" in
+      *"/tags"*)
+        printf '%s\n' \
+          'href="/org/repo/releases/tag/v1.14.3"' \
+          'href="/org/repo/releases/tag/v1.14.3.2"' \
+          'href="/org/repo/releases/tag/v1.14.3.10"' \
+          'href="/org/repo/releases/tag/v1.14.2.9"' \
+          'href="/org/repo/releases/tag/singbox-plus-v0.2.0"' \
+          'href="/org/repo/releases/tag/singbox-plus-v0.2.0.3"' \
+          'href="/org/repo/releases/tag/singbox-plus-v0.2.0.12"' ;;
+      *) return 1 ;;
+    esac
+  }
+  test "$(get_latest_version org/repo v)" = "1.14.3.10"
+  test "$(get_latest_version org/repo singbox-plus-v)" = "0.2.0.12"
+
+  if command -v jq >/dev/null 2>&1; then
+    curl(){
+      case "$*" in
+        *"/releases?per_page=100"*)
+          printf '%s\n' '[{"tag_name":"v1.14.3","draft":false,"prerelease":false},{"tag_name":"v1.14.3.2","draft":false,"prerelease":false},{"tag_name":"v1.14.3.10","draft":false,"prerelease":false},{"tag_name":"v1.14.4.1","draft":false,"prerelease":true}]' ;;
+        *) return 1 ;;
+      esac
+    }
+    test "$(get_latest_version org/repo v)" = "1.14.3.10"
+  fi
+
+  # update_core_wizard: shows current & latest version, defaults to n when already latest
+  touch "$STATE_FILE"
+  printf '#!/bin/sh\necho "sing-box version 1.14.3.1"\n' > "$CORE_BIN_FILE"
+  chmod +x "$CORE_BIN_FILE"
+  get_latest_version(){ echo "1.14.3.1"; }
+  rc=0
+  out="$(update_core_wizard <<< '')" || rc=$?
+  test "$rc" = "$CANCEL_RC"
+  [[ "$out" == *"当前 sing-box 版本：v1.14.3.1，最新版本：v1.14.3.1"* && "$out" == *"当前已是最新版本"* ]]
+
+  get_latest_version(){ echo "1.14.4"; }
+  rc=0
+  out="$(update_core_wizard <<< 'n')" || rc=$?
+  test "$rc" = "$CANCEL_RC"
+  [[ "$out" == *"当前 sing-box 版本：v1.14.3.1，最新版本：v1.14.4"* && "$out" != *"当前已是最新版本"* ]]
+
+  # update_panel_wizard: identical script still prompts y when singbox-plus has a newer release
+  printf '#!/bin/bash\nVERSION="2026.12.29.7"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
+  unset SCRIPT_URL SINGBOX_PLUS_VERSION
+  curl(){
+    local output=""
+    while [ $# -gt 0 ]; do
+      if [ "$1" = -o ]; then output="$2"; shift 2; break; fi
+      shift
+    done
+    [ -n "$output" ] || return 1
+    case "$1" in
+      */installer-latest/install-singbox.sh)
+        cp "$INSTALLER_FILE" "$output" ;;
+      */installer-latest/install-singbox.sh.sha256)
+        (cd "$(dirname "$output")" && sha256sum install-singbox.sh) > "$output" ;;
+      *) return 1 ;;
+    esac
+  }
+  singbox_plus_current_version(){ echo "0.2.0"; }
+  get_latest_singbox_plus_version(){ echo "0.2.0"; }
+  rc=0
+  out="$(update_panel_wizard <<< '')" || rc=$?
+  test "$rc" = "$CANCEL_RC"
+  [[ "$out" == *"远端脚本与当前脚本完全一致"* ]]
+  test ! -f "$TEST_ROOT/panel-upgraded"
+
+  get_latest_singbox_plus_version(){ echo "0.2.1"; }
+  rc=0
+  out="$(update_panel_wizard <<< '')" || rc=$?
+  test "$rc" = "$RESTART_PANEL_RC"
+  [[ "$out" == *"检测到 singbox-plus 有新版：v0.2.0 -> v0.2.1"* ]]
+  test -f "$TEST_ROOT/panel-upgraded"
+
+  # routing_menu option 5: early cancel & auto-detected format from URL (.srs -> binary)
+  state_cli(){
+    if [ "$1" = list-rules ]; then return 0; fi
+    echo "$*" >> "$root/rule-calls"
+  }
+  : > "$root/rule-calls"
+  routing_menu <<< $'5\n\n5\n0\n5\nads\n0\n5\ncn\nhttps://example.com/geoip-cn.SRS?raw=1#top\ndirect\n\n\n\n5\nplain\nhttps://example.com/rules.json?v=1\nblock\n\n2h\n\n0'
+  grep -Fxq 'rule-add --name cn --url https://example.com/geoip-cn.SRS?raw=1#top --action direct --format binary --interval 1d' "$root/rule-calls"
+  grep -Fxq 'rule-add --name plain --url https://example.com/rules.json?v=1 --action block --format source --interval 2h' "$root/rule-calls"
+  test "$(wc -l < "$root/rule-calls")" -eq 2
+
+  # failover_configured fallback when STATE_FILE is absent
+  rm -f "$STATE_FILE"
+  ! failover_configured
+  echo '{"outbounds":[{"tag":"failover-1"}]}' > "$CONFIG_FILE"
+  failover_configured
 )
 
 # Upgrade the old unit while the agent is paused. Keep the old file in the backup.

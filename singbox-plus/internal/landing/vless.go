@@ -107,7 +107,7 @@ func parseVLESSURI(parts splitParts, q *queryReader) (Config, error) {
 	if err := q.requireOption([]string{"type", "transport"}, []string{"tcp", "raw", ""}, strPtr("tcp")); err != nil {
 		return Config{}, err
 	}
-	if err := q.requireOption([]string{"flow"}, []string{"xtls-rprx-vision"}, nil); err != nil {
+	if err := q.requireOption([]string{"flow"}, []string{"xtls-rprx-vision", "xtls-rprx-vision-udp443"}, nil); err != nil {
 		return Config{}, err
 	}
 	if err := q.requireOption([]string{"encryption"}, []string{"none", ""}, strPtr("none")); err != nil {
@@ -118,6 +118,11 @@ func parseVLESSURI(parts splitParts, q *queryReader) (Config, error) {
 	}
 	if err := q.requireOption([]string{"packetEncoding", "packet_encoding"}, []string{"xudp", ""}, strPtr("xudp")); err != nil {
 		return Config{}, err
+	}
+	for _, emptyOnly := range []string{"host", "path", "alpn", "serviceName", "mode", "authority"} {
+		if err := q.requireOption([]string{emptyOnly}, []string{""}, strPtr("")); err != nil {
+			return Config{}, err
+		}
 	}
 	insecureOpt, err := q.option([]string{"allow_insecure", "allowInsecure", "insecure"}, strPtr("0"))
 	if err != nil {
@@ -152,7 +157,7 @@ func parseVLESSURI(parts splitParts, q *queryReader) (Config, error) {
 	if fp == "" {
 		fp = "chrome"
 	}
-	if err := q.checkNoUnused("分享链接包含当前不支持的连接参数，请改为手动填写"); err != nil {
+	if err := q.checkNoUnused("分享链接包含当前不支持的连接参数，请去掉多余参数或检查协议类型"); err != nil {
 		return Config{}, err
 	}
 	result := map[string]any{

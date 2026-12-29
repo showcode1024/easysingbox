@@ -156,6 +156,7 @@ func runState(args []string) int {
 		fmt.Println(p)
 		return 0
 	case "node-add-batch":
+		useDefaults := fs.Bool("defaults", false, "use installation default Snell PSK")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -166,7 +167,7 @@ func runState(args []string) int {
 			if err != nil {
 				return fail(fmt.Errorf("节点参数应为 协议=端口: %s", arg))
 			}
-			batch = append(batch, config.NodeAddOptions{Type: kind, Port: port})
+			batch = append(batch, config.NodeAddOptions{Type: kind, Port: port, UseDefaultPSK: *useDefaults})
 		}
 		if _, err := ops().NodeAddBatch(ctx, batch); err != nil {
 			return fail(err)
@@ -258,12 +259,19 @@ func runState(args []string) int {
 		index := fs.Int("index", 0, "1-based landing index")
 		jsonStdin := fs.Bool("json-stdin", false, "read landing JSON from stdin")
 		display := fs.String("display", "", "display label")
-		if err := fs.Parse(args[1:]); err != nil || !*jsonStdin {
+		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 32*1024))
-		if err != nil {
-			return fail(err)
+		if !*jsonStdin && strings.TrimSpace(*display) == "" {
+			return 2
+		}
+		var raw []byte
+		if *jsonStdin {
+			var err error
+			raw, err = io.ReadAll(io.LimitReader(os.Stdin, 32*1024))
+			if err != nil {
+				return fail(err)
+			}
 		}
 		if err := ops().LandingEdit(ctx, *index, raw, *display); err != nil {
 			return fail(err)

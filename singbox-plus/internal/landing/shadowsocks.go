@@ -80,6 +80,8 @@ func parseShadowsocksURI(parts splitParts, q *queryReader) (Config, error) {
 			{[]string{"type", "transport"}, "tcp", map[string]bool{"": true, "tcp": true, "raw": true}},
 			{[]string{"security"}, "none", map[string]bool{"": true, "none": true}},
 			{[]string{"headerType"}, "none", map[string]bool{"": true, "none": true}},
+			{[]string{"udp"}, "", map[string]bool{"": true, "0": true, "1": true, "true": true, "false": true}},
+			{[]string{"tfo"}, "", map[string]bool{"": true, "0": true, "false": true}},
 		} {
 			opt, err := q.option(spec.names, strPtr(spec.def))
 			if err != nil {

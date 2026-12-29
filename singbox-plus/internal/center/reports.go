@@ -213,6 +213,7 @@ func (s *Store) ListUsers(selectedMonth string) (map[string]any, error) {
 	if err := pRows.Close(); err != nil {
 		return nil, err
 	}
+	cutoff := time.Now().Unix() - OnlineSeconds
 	assigns := map[string][]map[string]any{}
 	aRows, err := s.DB.Query("SELECT a.user_id,n.id,n.name,n.status,n.revision,n.applied_revision,n.last_seen FROM assignments a JOIN nodes n ON n.id=a.node_id WHERE n.status='active'")
 	if err != nil {
@@ -222,7 +223,11 @@ func (s *Store) ListUsers(selectedMonth string) (map[string]any, error) {
 		var uid, nid, nname, st string
 		var rev, appRev, seen int64
 		if aRows.Scan(&uid, &nid, &nname, &st, &rev, &appRev, &seen) == nil {
-			assigns[uid] = append(assigns[uid], map[string]any{"id": nid, "name": nname, "status": st, "revision": rev, "applied_revision": appRev, "last_seen": seen})
+			assigns[uid] = append(assigns[uid], map[string]any{
+				"id": nid, "name": nname, "status": st,
+				"revision": rev, "applied_revision": appRev,
+				"last_seen": seen, "online": seen >= cutoff,
+			})
 		}
 	}
 	if err := aRows.Close(); err != nil {
@@ -309,19 +314,18 @@ func (s *Store) UserDetail(uid string) (map[string]any, error) {
 // ListNodes returns all nodes with status, online flag, inbounds, and traffic totals.
 func (s *Store) ListNodes() (map[string]any, error) {
 	cutoff := time.Now().Unix() - OnlineSeconds
-	counts := map[string]int{}
-	cRows, err := s.DB.Query("SELECT node_id,COUNT(*) FROM assignments GROUP BY node_id")
+	assignedUsers := map[string][]string{}
+	aRows, err := s.DB.Query("SELECT node_id,user_id FROM assignments ORDER BY user_id")
 	if err != nil {
 		return nil, err
 	}
-	for cRows.Next() {
-		var nid string
-		var c int
-		if cRows.Scan(&nid, &c) == nil {
-			counts[nid] = c
+	for aRows.Next() {
+		var nid, uid string
+		if aRows.Scan(&nid, &uid) == nil {
+			assignedUsers[nid] = append(assignedUsers[nid], uid)
 		}
 	}
-	if err := cRows.Close(); err != nil {
+	if err := aRows.Close(); err != nil {
 		return nil, err
 	}
 	type pair struct{ up, down int64 }
@@ -359,13 +363,17 @@ func (s *Store) ListNodes() (map[string]any, error) {
 		if ibs == nil {
 			ibs = []model.InboundInfo{}
 		}
+		uids := assignedUsers[id]
+		if uids == nil {
+			uids = []string{}
+		}
 		t := totals[id]
 		nodes = append(nodes, map[string]any{
 			"id": id, "name": name, "status": status, "hostname": host, "agent_version": ver,
 			"registered": tokHash.Valid, "online": status == "active" && seen >= cutoff,
 			"service_running": running != 0, "revision": rev, "applied_revision": appRev,
 			"last_seen": seen, "last_error": lErr, "created_at": cAt, "join_expires": jExp,
-			"inbounds": ibs, "users_count": counts[id], "up": t.up, "down": t.down, "total": t.up + t.down,
+			"inbounds": ibs, "users_count": len(uids), "user_ids": uids, "up": t.up, "down": t.down, "total": t.up + t.down,
 		})
 	}
 	return map[string]any{"nodes": nodes, "server_time": time.Now().Unix()}, nil
@@ -691,6 +699,8 @@ func (s *Store) Settings() (map[string]any, error) {
 			out[k] = v
 		}
 	}
+	out["default_clash_template"] = DefaultClashTemplate
+	out["default_node_name_template"] = DefaultNodeNameTemplate
 	return out, nil
 }
 
@@ -719,7 +729,7 @@ func (s *Store) SaveSettings(data map[string]any, actor string) error {
 	}
 	allowed := map[string]map[string]bool{
 		"node_name_template": {"server": true, "inbound": true, "username": true, "index": true},
-		"clash_template":     {"proxies": true, "proxy_names": true, "subscription_name": true, "group_name": true, "proxy_groups": true, "rules": true},
+		"clash_template":     {"proxies": true, "proxy_names": true, "proxy_names_yaml": true, "subscription_name": true, "group_name": true, "proxy_groups": true, "rules": true},
 	}
 	for k, okFields := range allowed {
 		raw, exists := data[k]
@@ -755,6 +765,9 @@ func (s *Store) SaveSettings(data map[string]any, actor string) error {
 				trimmed := strings.TrimSuffix(line, "\r")
 				if strings.TrimSpace(trimmed) == "{{proxies}}" && trimmed != "{{proxies}}" {
 					return apiErr(400, "{{proxies}} 占位符必须顶格独占一行")
+				}
+				if strings.Contains(trimmed, "{{proxy_names_yaml}}") && strings.TrimSpace(trimmed) != "{{proxy_names_yaml}}" {
+					return apiErr(400, "{{proxy_names_yaml}} 占位符必须独占一行（可带前导缩进）")
 				}
 			}
 		}

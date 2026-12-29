@@ -134,6 +134,7 @@ type SyncRequest struct {
 	TrafficDelta    []TrafficDelta `json:"traffic_delta,omitempty"`
 	DomainCounts    []ActivityItem `json:"domain_counts,omitempty"`
 	SourceCounts    []ActivityItem `json:"source_counts,omitempty"`
+	Detach          bool           `json:"detach,omitempty"`
 }
 
 // SyncResponse is returned by POST /api/agent/sync.

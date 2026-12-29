@@ -32,7 +32,7 @@ const (
 	SessionSeconds              = 7 * 24 * 3600
 	CookieName                  = "center_session"
 	DefaultNodeNameTemplate     = "{{server}} · {{inbound}}"
-	DefaultClashTemplate        = "mixed-port: 7890\nallow-lan: false\nmode: rule\nipv6: true\nlog-level: info\nproxies:\n{{proxies}}\nproxy-groups:\n  - name: {{group_name}}\n    type: select\n    proxies: {{proxy_names}}\nrules:\n{{rules}}\n"
+	DefaultClashTemplate        = "mixed-port: 7890\nallow-lan: false\nmode: rule\nipv6: true\nlog-level: info\nproxies:\n{{proxies}}\nproxy-groups:\n  - name: {{group_name}}\n    type: select\n    proxies:\n      - DIRECT\n      {{proxy_names_yaml}}\nrules:\n  - GEOIP,LAN,DIRECT,no-resolve\n  - GEOIP,CN,DIRECT\n{{rules}}\n"
 )
 
 const schemaSQL = `

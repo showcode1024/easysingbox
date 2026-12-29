@@ -497,3 +497,98 @@ func TestStateSamplesOnlyBeforeRestart(t *testing.T) {
 		t.Fatalf("samples=%d restarts=%d", calls, svc.starts)
 	}
 }
+
+func TestLandingEditRenameOnly(t *testing.T) {
+	ctx := context.Background()
+	ops, svc := newTestStateOps(t)
+	if _, err := ops.Init(ctx, InitOptions{Defaults: true, ServerIP: "203.0.113.10"}); err != nil {
+		t.Fatal(err)
+	}
+	land, err := ops.LandingAdd(ctx, []byte(`{"type":"socks","server":"198.51.100.2","port":1080,"username":"u1","password":"p1"}`), "Old Exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lid := str(land, "id")
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "vless", Port: 20001, Landing: lid}); err != nil {
+		t.Fatal(err)
+	}
+	startsBefore := svc.starts
+
+	for _, bad := range []string{"", "   ", "bad\nname", "bad\x00name", strings.Repeat("长", 161)} {
+		if err := ops.LandingEdit(ctx, 1, nil, bad); err == nil {
+			t.Fatalf("accepted invalid rename-only display %q", bad)
+		}
+	}
+	if err := ops.LandingEdit(ctx, 2, nil, "OutOfRange"); err == nil {
+		t.Fatal("accepted out-of-range landing index")
+	}
+
+	if err := ops.LandingEdit(ctx, 1, []byte("  \n\t "), "  HK Exit  "); err != nil {
+		t.Fatalf("rename-only LandingEdit: %v", err)
+	}
+	if svc.starts != startsBefore {
+		t.Fatalf("rename-only LandingEdit must not restart core: before=%d after=%d", startsBefore, svc.starts)
+	}
+	st, err := ops.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := records(st, "landings")[0]
+	if str(got, "display") != "HK Exit" || str(got, "id") != lid || str(got, "type") != "socks" ||
+		str(got, "server") != "198.51.100.2" || port(got) != 1080 || str(got, "username") != "u1" || str(got, "password") != "p1" {
+		t.Fatalf("rename-only edit altered landing fields: %+v", got)
+	}
+
+	// Non-empty JSON edit on a referenced landing still restarts core and updates payload.
+	if err := ops.LandingEdit(ctx, 1, []byte(`{"type":"socks","server":"198.51.100.3","port":1081}`), ""); err != nil {
+		t.Fatalf("full LandingEdit: %v", err)
+	}
+	if svc.starts != startsBefore+1 {
+		t.Fatalf("full LandingEdit on referenced landing should restart core: before=%d after=%d", startsBefore, svc.starts)
+	}
+	st, err = ops.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = records(st, "landings")[0]
+	if str(got, "display") != "HK Exit" || str(got, "server") != "198.51.100.3" || port(got) != 1081 {
+		t.Fatalf("full LandingEdit did not preserve display or update server: %+v", got)
+	}
+}
+
+func TestNodeAddBatchUseDefaultPSK(t *testing.T) {
+	ctx := context.Background()
+	ops, _ := newTestStateOps(t)
+	stInit, err := ops.Init(ctx, InitOptions{Defaults: true, ServerIP: "203.0.113.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	presetPSK := str(stInit, "snell_psk")
+	if presetPSK != paths.DefaultSnellPSK {
+		t.Fatalf("init snell_psk = %q, want %q", presetPSK, paths.DefaultSnellPSK)
+	}
+
+	added, err := ops.NodeAddBatch(ctx, []NodeAddOptions{
+		{Type: "vless", Port: 20001, UseDefaultPSK: true},
+		{Type: "snell", Port: 20002, UseDefaultPSK: true},
+	})
+	if err != nil {
+		t.Fatalf("NodeAddBatch(UseDefaultPSK): %v", err)
+	}
+	if str(added[1], "psk") != presetPSK {
+		t.Fatalf("batch snell PSK = %q, want preset %q", str(added[1], "psk"), presetPSK)
+	}
+
+	// Normal NodeAdd without --psk must still generate unique random PSKs.
+	snell1, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "snell", Port: 20003})
+	if err != nil {
+		t.Fatalf("NodeAdd snell1: %v", err)
+	}
+	snell2, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "snell", Port: 20004})
+	if err != nil {
+		t.Fatalf("NodeAdd snell2: %v", err)
+	}
+	if str(snell1, "psk") == "" || str(snell1, "psk") == presetPSK || str(snell2, "psk") == presetPSK || str(snell1, "psk") == str(snell2, "psk") {
+		t.Fatalf("normal NodeAdd must generate unique random PSKs: psk1=%q psk2=%q preset=%q", str(snell1, "psk"), str(snell2, "psk"), presetPSK)
+	}
+}

@@ -41,4 +41,13 @@ func TestRunSubcommands(t *testing.T) {
 	if code := run([]string{"agent", "unknown"}); code != 2 {
 		t.Fatalf("agent unknown subcommand exit = %d, want 2", code)
 	}
+	if code := run([]string{"state", "landing-edit", "--index", "1"}); code != 2 {
+		t.Fatalf("state landing-edit without --json-stdin or --display exit = %d, want 2", code)
+	}
+	if code := run([]string{"state", "landing-edit", "--index", "1", "--display", "   "}); code != 2 {
+		t.Fatalf("state landing-edit with blank --display exit = %d, want 2", code)
+	}
+	if code := run([]string{"state", "node-add-batch", "--defaults", "badspec"}); code != 1 {
+		t.Fatalf("state node-add-batch --defaults badspec exit = %d, want 1 (flag accepted)", code)
+	}
 }

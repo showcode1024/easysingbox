@@ -317,6 +317,10 @@ singbox_plus_works() {
   [[ "$help" == *"  state node-add-batch "* && "$help" == *"  config "* ]]
 }
 
+singbox_plus_supports() {
+  "$SINGBOX_PLUS_BIN" --help 2>/dev/null | grep -qE -- "$1"
+}
+
 singbox_plus_current_version() {
   local bin="${1:-$SINGBOX_PLUS_BIN}" ver=""
   [ -n "$bin" ] && [ -x "$bin" ] || return 0
@@ -332,19 +336,20 @@ get_latest_version() {
   if command -v jq >/dev/null 2>&1; then
     version="$(curl -fsSL --max-time 15 "https://api.github.com/repos/${repo}/releases?per_page=100" 2>/dev/null \
       | jq -r '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name' 2>/dev/null \
-      | grep -oE "^${esc_prefix}[0-9]+\.[0-9]+\.[0-9]+$" \
+      | grep -oE "^${esc_prefix}[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$" \
       | sed "s/^${esc_prefix}//" \
-      | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)"
+      | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -n 1 || true)"
   fi
   if ! valid_version "$version" && [ "$prefix" = "v" ]; then
     version="$(curl -fsSL -o /dev/null -w '%{url_effective}' --max-time 15 "https://github.com/${repo}/releases/latest" 2>/dev/null \
-      | sed -n "s|.*/tag/${esc_prefix}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p" || true)"
+      | grep -oE "/tag/${esc_prefix}[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$" \
+      | sed "s|^/tag/${esc_prefix}||" || true)"
   fi
   if ! valid_version "$version"; then
     version="$(curl -fsSL --max-time 15 "https://github.com/${repo}/tags" 2>/dev/null \
-      | grep -oE "/releases/tag/${esc_prefix}[0-9]+\.[0-9]+\.[0-9]+\"" \
+      | grep -oE "/releases/tag/${esc_prefix}[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\"" \
       | sed "s|^/releases/tag/${esc_prefix}||; s|\"$||" \
-      | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)"
+      | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -n 1 || true)"
   fi
   valid_version "$version" || version=""
   echo "$version"
@@ -600,7 +605,11 @@ depend() { need net; after firewall; }
 }
 
 failover_configured() {
-  [ -f "$CONFIG_FILE" ] && grep -q '"failover-' "$CONFIG_FILE" 2>/dev/null
+  if [ -f "$STATE_FILE" ] && command -v jq >/dev/null 2>&1; then
+    jq -e 'any(.nodes[]?; .outbound_type == "landing" and ((.backup_landing_id // "") != ""))' "$STATE_FILE" >/dev/null 2>&1
+  else
+    [ -f "$CONFIG_FILE" ] && grep -q '"failover-' "$CONFIG_FILE" 2>/dev/null
+  fi
 }
 
 install_failover_bundle() {
@@ -958,10 +967,33 @@ ask_free_port() {
 
 create_landing_inline() {
   local raw disp normalized created id
-  read_line "粘贴落地分享链接 (vless:// tuic:// socks5:// ss://，0 取消): " raw || return $?
+  local s_host s_port s_user s_pass manual_json
+  read_line "粘贴落地分享链接 (vless:// tuic:// socks5:// ss://，输入 socks5 手动填写，0 取消): " raw || return $?
   [ -n "$raw" ] && [ "$raw" != "0" ] || return "$CANCEL_RC"
   ensure_singbox_plus || return 1
-  normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)" || return 1
+  if [ "${raw,,}" = "socks5" ]; then
+    read_line "SOCKS5 地址（IP 或域名，0 取消）: " s_host || return $?
+    [ -n "$s_host" ] && [ "$s_host" != "0" ] || return "$CANCEL_RC"
+    read_line "SOCKS5 端口: " s_port || return $?
+    [ "$s_port" != "0" ] || return "$CANCEL_RC"
+    if ! [[ "$s_port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$s_port" -gt 65535 ]; then
+      err "SOCKS5 端口必须为 1-65535。"
+      return 1
+    fi
+    read_line "用户名（留空无认证）: " s_user || return $?
+    s_pass=""
+    if [ -n "$s_user" ]; then
+      read_line "密码（可留空）: " s_pass || return $?
+      manual_json="$(jq -nc --arg server "$s_host" --argjson port "$s_port" --arg user "$s_user" --arg pass "$s_pass" \
+        '{type:"socks",server:$server,port:$port,username:$user,password:$pass}')" || return 1
+    else
+      manual_json="$(jq -nc --arg server "$s_host" --argjson port "$s_port" \
+        '{type:"socks",server:$server,port:$port}')" || return 1
+    fi
+    normalized="$(printf '%s\n' "$manual_json" | "$SINGBOX_PLUS_BIN" parse-landing --json)" || return 1
+  else
+    normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)" || return 1
+  fi
   read_line "落地显示名称（留空默认服务器地址）: " disp || return $?
   created="$(printf '%s\n' "$normalized" | state_cli landing-add --json-stdin --display "$disp")" || return 1
   id="$(jq -r '.id' <<<"$created")"
@@ -1101,9 +1133,28 @@ delete_node_wizard() {
   ok "节点已删除。"
 }
 
+landing_edit_action() {
+  local idx="$1" disp="$2" normalized="${3:-}" existing=""
+  if [ -n "$normalized" ]; then
+    printf '%s\n' "$normalized" | state_cli landing-edit --index "$idx" --json-stdin --display "$disp" || return 1
+  elif singbox_plus_supports 'state landing-edit .*--display'; then
+    state_cli landing-edit --index "$idx" --display "$disp" || return 1
+  else
+    existing="$(jq -ce --argjson i "$idx" '(.landings // [])[$i-1]' "$STATE_FILE")" || return 1
+    printf '%s\n' "$existing" | state_cli landing-edit --index "$idx" --json-stdin --display "$disp" || return 1
+  fi
+  ok "落地节点已修改。"
+}
+
+landing_delete_action() {
+  local idx="$1"
+  state_cli landing-del --index "$idx" || return 1
+  ok "落地节点已删除。"
+}
+
 landing_pool_menu() {
   need_state
-  local choice idx raw disp normalized
+  local choice count idx raw disp normalized
   while true; do
     step "落地管理"
     state_cli list-landings
@@ -1116,17 +1167,33 @@ landing_pool_menu() {
     case "$choice" in
       1) act create_landing_inline ;;
       2)
+        count="$(landing_count)"
         read_line "落地序号（0 取消）: " idx || continue
         [ -n "$idx" ] && [ "$idx" != "0" ] || continue
-        read_line "粘贴新落地分享链接: " raw || continue
-        [ -n "$raw" ] || continue
-        normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)" || continue
-        read_line "显示名称（留空保持）: " disp || continue
-        act bash -c 'printf "%s\n" "$1" | "$2" state landing-edit --state "$3" --index "$4" --json-stdin --display "$5"' _ "$normalized" "$SINGBOX_PLUS_BIN" "$STATE_FILE" "$idx" "$disp" ;;
+        if ! [[ "$idx" =~ ^[1-9][0-9]{0,8}$ ]] || [ "$idx" -gt "$count" ]; then
+          err "落地序号无效: $idx"
+          pause
+          continue
+        fi
+        read_line "粘贴新落地分享链接（留空仅修改显示名称，0 取消）: " raw || continue
+        [ "$raw" != "0" ] || continue
+        if [ -n "$raw" ]; then
+          ensure_singbox_plus || { pause; continue; }
+          if ! normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)"; then
+            pause
+            continue
+          fi
+          read_line "显示名称（留空保持）: " disp || continue
+          act landing_edit_action "$idx" "$disp" "$normalized"
+        else
+          read_line "新显示名称（0 或留空取消）: " disp || continue
+          [ -n "$disp" ] && [ "$disp" != "0" ] || continue
+          act landing_edit_action "$idx" "$disp"
+        fi ;;
       3)
         read_line "要删除的落地序号（0 取消）: " idx || continue
         [ -n "$idx" ] && [ "$idx" != "0" ] || continue
-        act state_cli landing-del --index "$idx" ;;
+        act landing_delete_action "$idx" ;;
       0|"") return 0 ;;
       *) warn "输入错误。" ;;
     esac
@@ -1206,7 +1273,7 @@ domain_list_remove() {
 
 routing_menu() {
   need_state
-  local choice name url action format interval idx
+  local choice name url url_path def_fmt action format interval idx
   while true; do
     step "分流与 Rule Set"
     state_cli list-rules
@@ -1225,12 +1292,17 @@ routing_menu() {
       3) act domain_list_add direct_domains 直连 ;;
       4) act domain_list_remove direct_domains 直连 ;;
       5)
-        read_line "规则集名称: " name || continue
-        read_line "HTTPS URL: " url || continue
+        read_line "规则集名称（0 或留空取消）: " name || continue
+        [ -n "$name" ] && [ "$name" != "0" ] || continue
+        read_line "HTTPS URL（0 取消）: " url || continue
+        [ -n "$url" ] && [ "$url" != "0" ] || continue
+        url_path="${url%%[?#]*}"
+        def_fmt="source"
+        if [[ "${url_path,,}" == *.srs ]]; then def_fmt="binary"; fi
         read_line "动作 (direct/block): " action || continue
-        read_line "格式 (source/binary) [source]: " format || continue
+        read_line "格式 (source/binary) [${def_fmt}]: " format || continue
         read_line "更新周期 [1d]: " interval || continue
-        act state_cli rule-add --name "$name" --url "$url" --action "$action" --format "${format:-source}" --interval "${interval:-1d}" ;;
+        act state_cli rule-add --name "$name" --url "$url" --action "$action" --format "${format:-$def_fmt}" --interval "${interval:-1d}" ;;
       6)
         read_line "Rule Set 序号: " idx || continue
         [ -n "$idx" ] && [ "$idx" != "0" ] || continue
@@ -1382,10 +1454,21 @@ stop_singbox_wizard() {
 
 update_core_wizard() {
   need_root; need_state
-  local latest
+  local sb_bin="" cur_ver="" latest=""
+  sb_bin="$(resolve_singbox_bin)"
+  if [ -n "$sb_bin" ]; then
+    cur_ver="$("$sb_bin" version 2>/dev/null | awk 'NR==1 {print $3}' || true)"
+    cur_ver="${cur_ver#v}"
+  fi
   latest="$(get_latest_version "$SINGBOX_REPO" "v")"
   valid_version "$latest" || { err "无法获取最新版本。"; return 1; }
-  confirm_or_cancel "确认更新 sing-box 至 v${latest}？输入 y: " y || return $?
+  info "当前 sing-box 版本：v${cur_ver:-未知}，最新版本：v${latest}"
+  if [ -n "$cur_ver" ] && [ "$cur_ver" = "$latest" ]; then
+    info "当前已是最新版本。"
+    confirm_or_cancel "仍要重新安装并重启 sing-box？输入 y 确认: " n || return $?
+  else
+    confirm_or_cancel "确认将 sing-box 从 v${cur_ver:-未知} 更新至 v${latest}？输入 y: " y || return $?
+  fi
   SINGBOX_VERSION="$latest" prepare_releases force || return 1
   backup_upgrade || return 1
   install_prepared_binaries || return 1
@@ -1403,7 +1486,7 @@ update_panel_wizard() {
   need_state
   step "更新面板"
   local url="${SCRIPT_URL:-https://github.com/${SINGBOX_PLUS_REPO}/releases/download/installer-latest/${INSTALLER_NAME}}"
-  local sums_url="${url}.sha256" wd tmp sums expect actual new_ver confirm_prompt confirm_default
+  local sums_url="${url}.sha256" wd tmp sums expect actual new_ver confirm_prompt confirm_default cur_plus="" latest_plus=""
   info "当前面板版本：${VERSION}"
   info "下载地址：${url}"
   wd="$(new_work_dir)" || return 1
@@ -1427,9 +1510,17 @@ update_panel_wizard() {
   new_ver="$(script_version_of "$tmp")"
   info "最新面板版本：${new_ver:-未标注版本号}"
   if [ -f "$INSTALLER_FILE" ] && cmp -s "$tmp" "$INSTALLER_FILE"; then
-    info "远端脚本与当前脚本完全一致。"
-    confirm_prompt="仍要重新安装一遍？输入 y 确认: "
-    confirm_default="n"
+    cur_plus="$(singbox_plus_current_version)"
+    latest_plus="${SINGBOX_PLUS_VERSION:-$(get_latest_singbox_plus_version || true)}"
+    if valid_version "$latest_plus" && [ "$cur_plus" != "$latest_plus" ]; then
+      info "脚本已是最新，但检测到 singbox-plus 有新版：v${cur_plus:-未知} -> v${latest_plus}"
+      confirm_prompt="确认更新 singbox-plus？输入 y: "
+      confirm_default="y"
+    else
+      info "远端脚本与当前脚本完全一致。"
+      confirm_prompt="仍要重新安装一遍？输入 y 确认: "
+      confirm_default="n"
+    fi
   else
     confirm_prompt="确认将面板从 v${VERSION} 更新到 v${new_ver:-未知}？输入 y: "
     confirm_default="y"
@@ -1876,7 +1967,11 @@ install_wizard() {
     nodes+=("$entry")
   done
   if [ "${#nodes[@]}" -gt 0 ]; then
-    state_cli node-add-batch "${nodes[@]}" || die "批量添加节点失败。"
+    local -a batch_flags=()
+    if [ "$CLI_YES" = 1 ] && singbox_plus_supports 'state node-add-batch .*--defaults'; then
+      batch_flags+=(--defaults)
+    fi
+    state_cli node-add-batch ${batch_flags[@]+"${batch_flags[@]}"} "${nodes[@]}" || die "批量添加节点失败。"
   else
     config_cli apply || die "首次应用配置失败。"
   fi

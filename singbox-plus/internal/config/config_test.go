@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeService struct {
@@ -468,6 +469,111 @@ func TestManagerFaultInjectionAndRecovery(t *testing.T) {
 		}
 		if _, err := os.Stat(p.receipt()); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("RestartExisting must never fabricate a confirmation receipt")
+		}
+	})
+}
+
+func TestLocalServiceWaitReadyAndStartupTimeout(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("startupTimeout defaults to 15s and extends to 30s for remote rule_set", func(t *testing.T) {
+		p := testPaths(t)
+		svc := LocalService{Paths: p}
+		if got := svc.startupTimeout(); got != 15*time.Second {
+			t.Fatalf("missing core timeout = %v, want 15s", got)
+		}
+		if err := os.WriteFile(p.Core, []byte(`{"route":{"rule_set":[]}}`), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if got := svc.startupTimeout(); got != 15*time.Second {
+			t.Fatalf("empty rule_set timeout = %v, want 15s", got)
+		}
+		if err := os.WriteFile(p.Core, []byte(`{"route":{"rule_set":[{"type":"remote","tag":"geoip-cn"}]}}`), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if got := svc.startupTimeout(); got != 30*time.Second {
+			t.Fatalf("remote rule_set timeout = %v, want 30s", got)
+		}
+	})
+
+	t.Run("succeeds only after Ready passes with matching new epoch", func(t *testing.T) {
+		p := testPaths(t)
+		probeCalls := 0
+		readyCalls := 0
+		svc := LocalService{
+			Paths: p,
+			Identify: func() (string, error) {
+				probeCalls++
+				if probeCalls == 1 {
+					return "pid-1", nil
+				}
+				return "pid-2", nil
+			},
+			Ready: func(context.Context) error {
+				readyCalls++
+				if readyCalls == 1 {
+					return errors.New("v2ray api starting")
+				}
+				return nil
+			},
+		}
+		if err := svc.waitReady(ctx, "pid-1", 3*time.Second); err != nil {
+			t.Fatalf("waitReady: %v", err)
+		}
+		if readyCalls != 2 {
+			t.Fatalf("readyCalls = %d, want 2", readyCalls)
+		}
+		if probeCalls < 4 {
+			t.Fatalf("probeCalls = %d, want >= 4 (old + fail tick + pass tick + post-ready verify)", probeCalls)
+		}
+	})
+
+	t.Run("times out when process stays alive >1s but Ready never succeeds", func(t *testing.T) {
+		p := testPaths(t)
+		readyCalls := 0
+		svc := LocalService{
+			Paths:    p,
+			Identify: func() (string, error) { return "pid-2", nil },
+			Ready: func(context.Context) error {
+				readyCalls++
+				return errors.New("broken remote rule set")
+			},
+		}
+		start := time.Now()
+		err := svc.waitReady(ctx, "pid-1", 1250*time.Millisecond)
+		elapsed := time.Since(start)
+		if err == nil || !strings.Contains(err.Error(), "核心启动超时") {
+			t.Fatalf("expected startup timeout error, got %v", err)
+		}
+		if elapsed < time.Second || readyCalls < 3 {
+			t.Fatalf("expected polling past 1s, elapsed=%v readyCalls=%d", elapsed, readyCalls)
+		}
+	})
+
+	t.Run("fails if process dies right after Ready", func(t *testing.T) {
+		p := testPaths(t)
+		alive := true
+		readyCalls := 0
+		svc := LocalService{
+			Paths: p,
+			Identify: func() (string, error) {
+				if !alive {
+					return "", errors.New("not running")
+				}
+				return "pid-2", nil
+			},
+			Ready: func(context.Context) error {
+				readyCalls++
+				alive = false
+				return nil
+			},
+		}
+		err := svc.waitReady(ctx, "pid-1", 650*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "核心启动超时") {
+			t.Fatalf("expected timeout when process dies after Ready, got %v", err)
+		}
+		if readyCalls != 1 {
+			t.Fatalf("readyCalls = %d, want 1", readyCalls)
 		}
 	})
 }

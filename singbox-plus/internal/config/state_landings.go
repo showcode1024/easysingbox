@@ -1,10 +1,13 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	landingpkg "github.com/showcode1024/singbox-auto/singbox-plus/internal/landing"
 )
@@ -51,7 +54,37 @@ func (o StateOps) LandingAdd(ctx context.Context, rawJSON []byte, display string
 }
 
 // LandingEdit replaces a landing at 1-based index; restarts only if referenced by a node.
+// When rawJSON is empty, only the display label is updated without restarting sing-box.
 func (o StateOps) LandingEdit(ctx context.Context, index int, rawJSON []byte, display string) error {
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		trimmed := strings.TrimSpace(display)
+		if trimmed == "" {
+			return fmt.Errorf("显示名称不能为空")
+		}
+		if !utf8.ValidString(trimmed) || utf8.RuneCountInString(trimmed) > 160 || strings.IndexFunc(display, unicode.IsControl) >= 0 {
+			return fmt.Errorf("显示名称须为 1–160 个字符，不能包含控制字符")
+		}
+		unlock, err := o.lock(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		st, err := o.read()
+		if err != nil {
+			return err
+		}
+		landings := records(st, "landings")
+		if index < 1 || index > len(landings) {
+			return fmt.Errorf("落地序号无效: %d", index)
+		}
+		landings[index-1]["display"] = trimmed
+		raw := make([]any, len(landings))
+		for i, l := range landings {
+			raw[i] = l
+		}
+		st["landings"] = raw
+		return o.commit(ctx, st, false)
+	}
 	cfg, err := landingpkg.NormalizeJSON(rawJSON)
 	if err != nil {
 		return err

@@ -156,6 +156,105 @@ func (s *Store) RestoreNode(id, actor string) error {
 	return tx.Commit()
 }
 
+// SetNodeUsers replaces the set of users authorized on an active node.
+func (s *Store) SetNodeUsers(id string, rawUserIDs []any, actor string) (map[string]any, error) {
+	if !schema.NodeIDRe.MatchString(id) {
+		return nil, apiErr(400, "服务器 ID 不合法")
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var name, status string
+	if err := tx.QueryRow("SELECT name,status FROM nodes WHERE id=?", id).Scan(&name, &status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, apiErr(404, "服务器不存在")
+		}
+		return nil, err
+	}
+	if status != "active" {
+		return nil, apiErr(409, "服务器尚未接入或已解绑，无法调整授权用户")
+	}
+
+	seen := map[string]bool{}
+	userIDs := make([]string, 0, len(rawUserIDs))
+	for _, item := range rawUserIDs {
+		uid, ok := item.(string)
+		if !ok || seen[uid] || !schema.UserIDRe.MatchString(uid) {
+			return nil, apiErr(400, "授权用户列表格式不正确")
+		}
+		var exists int
+		if err := tx.QueryRow("SELECT 1 FROM users WHERE id=?", uid).Scan(&exists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, apiErr(409, "部分用户不存在，请刷新授权列表")
+			}
+			return nil, err
+		}
+		seen[uid] = true
+		userIDs = append(userIDs, uid)
+	}
+
+	before := map[string]bool{}
+	rows, err := tx.Query("SELECT user_id FROM assignments WHERE node_id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		before[uid] = true
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	changed := len(before) != len(userIDs)
+	if !changed {
+		for _, uid := range userIDs {
+			if !before[uid] {
+				changed = true
+				break
+			}
+		}
+	}
+
+	pending := false
+	if changed {
+		if _, err := tx.Exec("DELETE FROM assignments WHERE node_id=?", id); err != nil {
+			return nil, err
+		}
+		for _, uid := range userIDs {
+			if _, err := tx.Exec("INSERT INTO assignments(user_id,node_id) VALUES(?,?)", uid, id); err != nil {
+				return nil, err
+			}
+		}
+		pending, err = s.refreshRevisions(tx, map[string]bool{id: true})
+		if err != nil {
+			return nil, err
+		}
+		auditLog(tx, actor, "node.users", fmt.Sprintf("%s：授权 %d 位用户", name, len(userIDs)))
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"node_id":       id,
+		"ok":            true,
+		"changed":       changed,
+		"requires_sync": pending,
+		"users_count":   len(userIDs),
+	}, nil
+}
+
 func cleanInbounds(raw []model.InboundInfo) ([]model.InboundInfo, error) {
 	if len(raw) > 2000 {
 		return nil, apiErr(400, "入口清单过大")
@@ -296,22 +395,22 @@ func (s *Store) Join(req model.JoinRequest) (model.JoinResponse, error) {
 	}, nil
 }
 
-func (s *Store) authNode(q querier, id, token string) (rev int64, desiredHash, lastReportID string, err error) {
+func (s *Store) authNode(q querier, id, token string) (name string, rev int64, desiredHash, lastReportID string, err error) {
 	if !schema.NodeIDRe.MatchString(id) || !tokenRe.MatchString(token) {
-		return 0, "", "", apiErr(401, "节点认证失败", "auth_invalid")
+		return "", 0, "", "", apiErr(401, "节点认证失败", "auth_invalid")
 	}
 	var status string
 	var tokenHash sql.NullString
-	err = q.QueryRow("SELECT status,token_hash,revision,desired_hash,last_report_id FROM nodes WHERE id=?", id).
-		Scan(&status, &tokenHash, &rev, &desiredHash, &lastReportID)
+	err = q.QueryRow("SELECT name,status,token_hash,revision,desired_hash,last_report_id FROM nodes WHERE id=?", id).
+		Scan(&name, &status, &tokenHash, &rev, &desiredHash, &lastReportID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, "", "", err
+		return "", 0, "", "", err
 	}
 	if err != nil || status != "active" || !tokenHash.Valid ||
 		subtle.ConstantTimeCompare([]byte(tokenHash.String), []byte(sha256Hex(token))) != 1 {
-		return 0, "", "", apiErr(401, "节点凭据已失效", "auth_invalid")
+		return "", 0, "", "", apiErr(401, "节点凭据已失效", "auth_invalid")
 	}
-	return rev, desiredHash, lastReportID, nil
+	return name, rev, desiredHash, lastReportID, nil
 }
 
 // Sync handles POST /api/agent/sync (protocol v2).
@@ -332,7 +431,7 @@ func (s *Store) Sync(req model.SyncRequest, token string) (model.SyncResponse, e
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rev, oldHash, lastReportID, err := s.authNode(tx, req.NodeID, token)
+	nodeName, rev, oldHash, lastReportID, err := s.authNode(tx, req.NodeID, token)
 	if err != nil {
 		return model.SyncResponse{}, err
 	}
@@ -419,6 +518,25 @@ func (s *Store) Sync(req model.SyncRequest, token string) (model.SyncResponse, e
 	}
 
 	offset := s.tzOffset(tx)
+	if req.Detach {
+		if _, err := tx.Exec(
+			"UPDATE nodes SET status='detached',token_hash=NULL,join_hash=NULL,join_expires=0,applied_revision=0,last_error='',service_running=0 WHERE id=?",
+			req.NodeID,
+		); err != nil {
+			return model.SyncResponse{}, err
+		}
+		auditLog(tx, req.NodeID, "node.detached", nodeName+"：节点主动解绑，保留历史流量")
+		if err := tx.Commit(); err != nil {
+			return model.SyncResponse{}, err
+		}
+		return model.SyncResponse{
+			Protocol: model.ProtocolVersion,
+			NodeID:   req.NodeID,
+			Revision: rev,
+			TZOffset: offset,
+			Users:    []model.ManagedUser{},
+		}, nil
+	}
 	users, desiredHash, err := s.desiredUsers(tx, req.NodeID, offset)
 	if err != nil {
 		return model.SyncResponse{}, err

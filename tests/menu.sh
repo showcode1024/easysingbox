@@ -104,6 +104,89 @@ trap 'rm -rf -- "$root"' EXIT
 )
 
 (
+  TEST_ROOT="$root/landing" SOURCE_ONLY=1
+  source ./install-singbox.sh
+  mkdir -p "$CONFIG_DIR"
+
+  # failover_configured reads sb.json even when users is empty and config.json has no selectors
+  rm -f "$CONFIG_FILE"
+  echo '{"users":[],"nodes":[{"outbound_type":"landing","landing_id":"landing_a","backup_landing_id":"landing_b"}]}' > "$STATE_FILE"
+  failover_configured
+  echo '{"users":[],"nodes":[{"outbound_type":"landing","landing_id":"landing_a"}]}' > "$STATE_FILE"
+  ! failover_configured
+  echo '{"users":[],"nodes":[{"outbound_type":"direct","backup_landing_id":"landing_b"}]}' > "$STATE_FILE"
+  ! failover_configured
+
+  # Manual SOCKS5 landing entry and landing_pool_menu edit/rename/delete
+  echo '{"landings":[{"id":"landing_a"},{"id":"landing_b"}]}' > "$STATE_FILE"
+  ensure_singbox_plus(){ :; }
+  SINGBOX_PLUS_BIN=fake_plus
+  fake_plus(){
+    if [ "$1" = --help ]; then
+      echo "${plus_help:-state landing-edit --index N [--json-stdin] [--display NAME]}"
+    elif [ "$1" = parse-landing ]; then
+      local payload
+      payload="$(cat)"
+      printf '%s\n' "$payload" > "$root/parsed-landing"
+      if [ "${fail_parse:-0}" = 1 ]; then echo "parse failed" >&2; return 1; fi
+      printf '%s\n' "$payload"
+    else
+      echo "$*"
+    fi
+  }
+  state_cli(){
+    case "$1" in
+      list-*) return 0 ;;
+      landing-add|landing-edit)
+        if [[ " $* " == *" --json-stdin "* ]]; then
+          cat > "$root/stdin-payload"
+        fi
+        echo "$*" > "$root/action"
+        if [ "$1" = landing-add ]; then echo '{"id":"landing_socks"}'; fi ;;
+      *) echo "$*" > "$root/action" ;;
+    esac
+  }
+
+  id="$(create_landing_inline <<< $'SOCKS5\n1.2.3.4\n1080\nalice\np@s:w\nMySocks')"
+  test "$id" = "landing_socks"
+  jq -e '.type == "socks" and .server == "1.2.3.4" and .port == 1080 and .username == "alice" and .password == "p@s:w"' "$root/parsed-landing" >/dev/null
+  grep -Fxq 'landing-add --json-stdin --display MySocks' "$root/action"
+
+  id="$(create_landing_inline <<< $'socks5\n2.3.4.5\n2080\n\nNoAuth')"
+  test "$id" = "landing_socks"
+  jq -e '.type == "socks" and .server == "2.3.4.5" and .port == 2080 and (has("username") | not)' "$root/parsed-landing" >/dev/null
+
+  rm -f "$root/action" "$root/parsed-landing" "$root/stdin-payload"
+  out="$(landing_pool_menu <<< $'2\n9\n\n0' 2>&1)"
+  [[ "$out" == *"落地序号无效: 9"* ]]
+  test ! -f "$root/action"
+  test ! -f "$root/parsed-landing"
+
+  out="$(fail_parse=1 landing_pool_menu <<< $'2\n1\nbad://link\n\n0' 2>&1)"
+  [[ "$out" == *"parse failed"* ]]
+  test ! -f "$root/action"
+
+  out="$(landing_pool_menu <<< $'2\n1\nvless://example\n新落地\n\n0')"
+  [[ "$out" == *"落地节点已修改"* ]]
+  grep -Fxq 'landing-edit --index 1 --json-stdin --display 新落地' "$root/action"
+  grep -Fxq 'vless://example' "$root/stdin-payload"
+
+  out="$(landing_pool_menu <<< $'2\n1\n\n香港节点\n\n0')"
+  [[ "$out" == *"落地节点已修改"* ]]
+  grep -Fxq 'landing-edit --index 1 --display 香港节点' "$root/action"
+
+  rm -f "$root/stdin-payload"
+  out="$(plus_help='legacy' landing_pool_menu <<< $'2\n1\n\n兼容改名\n\n0')"
+  [[ "$out" == *"落地节点已修改"* ]]
+  grep -Fxq 'landing-edit --index 1 --json-stdin --display 兼容改名' "$root/action"
+  jq -e '.id == "landing_a"' "$root/stdin-payload" >/dev/null
+
+  out="$(landing_pool_menu <<< $'3\n1\n\n0')"
+  [[ "$out" == *"落地节点已删除"* ]]
+  grep -Fxq 'landing-del --index 1' "$root/action"
+)
+
+(
   TEST_ROOT="$root/deps" SOURCE_ONLY=1
   source ./install-singbox.sh
   TEST_ROOT="" PKG_MANAGER=apt

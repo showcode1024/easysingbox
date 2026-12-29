@@ -310,6 +310,15 @@ func executeJoin(ctx context.Context, cfgPath string, cmd Command, opts Options)
 	st := &model.AgentState{
 		TZOffsetMinutes: resp.TZOffset,
 	}
+	if epoch, probeErr := opts.Probe(statePath, false); probeErr == nil && epoch != "" {
+		sCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		statsResp, statsErr := opts.StatsQuery(sCtx, paths.V2RayAPIAddr)
+		cancel()
+		if statsErr == nil && statsResp != nil {
+			st.LastEpoch = epoch
+			st.LastCounters = parseUserCounters(statsResp.Stat)
+		}
+	}
 	if err := SaveConfig(cfgPath, cfg); err != nil {
 		return nil, err
 	}
@@ -604,23 +613,13 @@ func (r *runner) sampleAndScan(ctx context.Context) {
 				r.state.LastError = ""
 				r.lastErrFromSample = false
 			}
-			cur := make(map[string]model.Counter)
-			for _, item := range statsResp.Stat {
-				m := statCounterRe.FindStringSubmatch(item.Name)
-				if len(m) != 3 || !schema.UserIDRe.MatchString(m[1]) || item.Value < 0 {
-					continue
-				}
-				uid := m[1]
-				knownUsers[uid] = true
-				c := cur[uid]
-				if m[2] == "uplink" {
-					c.Up = item.Value
-				} else {
-					c.Down = item.Value
-				}
-				cur[uid] = c
+			var stats []v2stats.Stat
+			if statsResp != nil {
+				stats = statsResp.Stat
 			}
+			cur := parseUserCounters(stats)
 			for uid, c := range cur {
+				knownUsers[uid] = true
 				var delta model.Counter
 				if r.state.LastEpoch != "" && r.state.LastEpoch == epoch {
 					prev := r.state.LastCounters[uid]
@@ -710,6 +709,10 @@ func (r *runner) freezeInflight() error {
 }
 
 func (r *runner) syncOnce(ctx context.Context) error {
+	return r.syncOnceWithDetach(ctx, false)
+}
+
+func (r *runner) syncOnceWithDetach(ctx context.Context, detaching bool) error {
 	if r.client == nil {
 		c, err := NewClient(r.cfg.CenterURL, r.opts.AllowLoopbackHTTP)
 		if err != nil {
@@ -736,6 +739,7 @@ func (r *runner) syncOnce(ctx context.Context) error {
 		ServiceRunning:  probeErr == nil,
 		LastError:       r.state.LastError,
 		Inbounds:        inbounds,
+		Detach:          detaching,
 	}
 	if r.state.Inflight != nil {
 		req.ReportID = r.state.Inflight.ID
@@ -756,11 +760,14 @@ func (r *runner) syncOnce(ctx context.Context) error {
 	}
 
 	r.state.Inflight = nil
-	r.state.TZOffsetMinutes = resp.TZOffset
-	r.state.TargetRevision = resp.Revision
 	r.state.LastSyncAt = r.opts.Now().Unix()
 	r.state.LastError = ""
 	r.lastErrFromSample = false
+	if detaching {
+		return r.saveState()
+	}
+	r.state.TZOffsetMinutes = resp.TZOffset
+	r.state.TargetRevision = resp.Revision
 	if err := r.saveState(); err != nil {
 		return err
 	}
@@ -839,8 +846,9 @@ func (r *runner) applyManagedUsers(ctx context.Context, revision int64, users []
 func (r *runner) detach(ctx context.Context, force bool) (map[string]any, error) {
 	if !force {
 		r.sampleAndScan(ctx)
-		if err := r.syncOnce(ctx); err != nil && !errors.Is(err, ErrUnauthorized) {
+		if err := r.syncOnceWithDetach(ctx, true); err != nil && !errors.Is(err, ErrUnauthorized) {
 			r.redactor.Log(r.opts.Stderr, "pre-detach sync failed: "+err.Error())
+			return nil, err
 		}
 	}
 	if err := r.detachLocal(ctx); err != nil {
@@ -873,6 +881,25 @@ func (r *runner) detachLocal(ctx context.Context) error {
 	_ = os.Remove(r.cfgPath)
 	_ = os.Remove(r.agentStatePath)
 	return nil
+}
+
+func parseUserCounters(stats []v2stats.Stat) map[string]model.Counter {
+	cur := make(map[string]model.Counter)
+	for _, item := range stats {
+		m := statCounterRe.FindStringSubmatch(item.Name)
+		if len(m) != 3 || !schema.UserIDRe.MatchString(m[1]) || item.Value < 0 {
+			continue
+		}
+		uid := m[1]
+		c := cur[uid]
+		if m[2] == "uplink" {
+			c.Up = item.Value
+		} else {
+			c.Down = item.Value
+		}
+		cur[uid] = c
+	}
+	return cur
 }
 
 func flattenTraffic(src map[string]map[string]model.Counter) []model.TrafficDelta {

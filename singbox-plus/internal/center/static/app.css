@@ -2207,6 +2207,10 @@ tbody tr:hover { background: #f0f5ff; }
 .password-wrap button { min-height: 34px; padding: 7px 10px; }
 .node-choice { margin-top: 8px; gap: 6px; }
 .node-choice label { padding: 8px 10px; background: #f5f8fd; border-color: #e0e8f4; }
+.choice-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.choice-actions { display: flex; align-items: center; gap: 4px; }
+.choice-actions button { min-height: 24px; padding: 3px 7px; font-size: 11px; }
+#node-users-choice { max-height: 320px; }
 .inline-note { padding: 9px 12px; background: #f0f5ff; border-color: #dfe8fa; color: #6680a6; line-height: 1.65; }
 .code-box { padding: 11px; background: #f3f7ff; border-color: #cad9f3; }
 dialog { width: min(540px, calc(100% - 32px)); padding: 20px; border-radius: 12px; border-color: #dce5f3; }

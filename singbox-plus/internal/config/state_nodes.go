@@ -78,12 +78,13 @@ func (o StateOps) NextPort(start int, proto string) (int, error) {
 
 // NodeAddOptions defines parameters for adding a node.
 type NodeAddOptions struct {
-	Type    string
-	Port    int
-	Landing string
-	Backup  string
-	PSK     string
-	BlockCN bool
+	Type          string
+	Port          int
+	Landing       string
+	Backup        string
+	PSK           string
+	BlockCN       bool
+	UseDefaultPSK bool
 }
 
 func nodeNameBase(st object, kind, outbound string) string {
@@ -222,6 +223,11 @@ func appendNode(st object, opts NodeAddOptions) (object, error) {
 	}
 	if opts.Type == "snell" {
 		psk := opts.PSK
+		if psk == "" && opts.UseDefaultPSK {
+			if def := str(st, "snell_psk"); def != "" && schema.IsValidSnellPSK(def) {
+				psk = def
+			}
+		}
 		if psk == "" {
 			var err error
 			psk, err = randomSnellKey()

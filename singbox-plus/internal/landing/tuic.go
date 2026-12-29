@@ -230,7 +230,10 @@ func parseTUICURI(parts splitParts, q *queryReader) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err := q.checkNoUnused("分享链接包含当前不支持的连接参数，请改为手动填写"); err != nil {
+	if err := q.requireOption([]string{"tfo"}, []string{"", "0", "false"}, strPtr("")); err != nil {
+		return Config{}, err
+	}
+	if err := q.checkNoUnused("分享链接包含当前不支持的连接参数，请去掉多余参数或检查协议类型"); err != nil {
 		return Config{}, err
 	}
 	result := map[string]any{

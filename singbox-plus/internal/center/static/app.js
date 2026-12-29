@@ -237,9 +237,12 @@ function userNodes(user) {
 }
 
 function userStatus(user) {
-  const pending = user.nodes.some(n => n.status === 'active' && (n.revision !== n.applied_revision || n.last_seen < Date.now() / 1000 - 150));
+  const pending = user.nodes.some(n => n.status === 'active' && n.revision !== n.applied_revision);
+  const offline = user.nodes.some(n => n.status === 'active' && n.online === false);
   const base = user.enabled ? (user.quota_blocked ? badge('额度用尽', 'amber') : badge('已启用')) : badge('已禁用', 'gray');
-  return base + (pending ? ' ' + badge('待节点确认', 'amber') : '');
+  if (pending) return base + ' ' + badge('待节点确认', 'amber');
+  if (offline) return base + ' ' + badge('节点离线', 'gray');
+  return base;
 }
 
 function userRows(users, compact = false) {
@@ -367,6 +370,7 @@ function serverActions(n) {
   const button = (action, label, danger = false) => `<button class="${danger ? 'danger' : ''}" data-action="${action}" data-id="${esc(n.id)}">${label}</button>`;
   const buttons = [button('node-detail', '详情')];
   if (n.status === 'deleted') return buttons.join('') + button('restore-node', '恢复为未绑定');
+  if (n.status === 'active') buttons.unshift(button('node-users', '授权用户'));
   buttons.unshift(button('join-code', n.status === 'active' ? '重连接入码' : n.status === 'detached' ? '重绑此服务器' : '生成接入码'));
   buttons.push(button('rename-node', '改名'));
   if (n.registered) buttons.push(button('revoke-node', '解绑', true));
@@ -423,9 +427,9 @@ function renderSubscriptions(listOnly = false) {
       <form id="subscription-template-form" class="form-grid">
         <label>节点名称模板<input name="node_name_template" value="${esc(state.settings.node_name_template || '{{server}} · {{inbound}}')}" maxlength="160" required></label>
         <p class="form-help">{{server}} 服务器 · {{inbound}} 入口 · {{username}} 用户 · {{index}} 序号</p>
-        <label>Clash / Mihomo 模板<textarea name="clash_template" rows="9" required spellcheck="false">${esc(state.settings.clash_template || '')}</textarea></label>
-        <p class="form-help">{{proxies}} 节点列表 · {{proxy_names}} 节点名称 · {{subscription_name}} 订阅名称 · {{group_name}} 策略组名 · {{proxy_groups}} 策略组 · {{rules}} 规则</p>
-        <div class="form-footer"><button type="submit" class="primary">保存模板</button></div>
+        <label>Clash / Mihomo 模板<textarea name="clash_template" rows="12" required spellcheck="false">${esc(state.settings.clash_template || '')}</textarea></label>
+        <p class="form-help">{{proxies}} 节点列表 · {{proxy_names_yaml}} 节点名称(YAML) · {{proxy_names}} 节点名称(JSON) · {{subscription_name}} 订阅名称 · {{group_name}} 策略组名 · {{proxy_groups}} 策略组 · {{rules}} 规则</p>
+        <div class="form-footer"><button type="button" data-action="reset-templates">恢复默认模板</button><button type="submit" class="primary">保存模板</button></div>
       </form>
     </details>`;
 }
@@ -648,6 +652,7 @@ async function refresh(force = false) {
       if (retInput && !state.activityRetentionDirty) retInput.value = state.settings.activity_retention_days;
       $('notice').hidden = true;
     } else if (task.view === 'subscriptions') {
+      $('notice').hidden = true;
       renderSubscriptions(true);
       if (!state.templatesDirty) {
         const form = $('subscription-template-form');
@@ -657,6 +662,7 @@ async function refresh(force = false) {
         }
       }
     } else if (task.view === 'activity') {
+      $('notice').hidden = true;
       renderActivity(true);
     } else {
       render();
@@ -764,15 +770,18 @@ async function showSubscription(uid, update = null) {
 
 function userForm(user = null) {
   const active = state.nodes.filter(n => n.status === 'active');
-  modal(user ? '编辑用户' : '新增用户', `<form id="user-form" class="form-grid" data-id="${esc(user?.id || '')}">
-    <label>用户名<input name="name" value="${esc(user?.name || '')}" pattern="[A-Za-z0-9]{1,32}" maxlength="32" required placeholder="例如 alice"><p class="form-help">1–32 位英文字母或数字。</p></label>
+  const credField = (label, id, name, val) => user
+    ? `<label>${label}<div class="password-wrap"><input id="${id}" name="${name}" type="password" value="${esc(val || '')}" autocomplete="new-password" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="留空自动生成"><button type="button" data-action="show-secret" data-target="${id}">显示</button></div></label>`
+    : `<label>${label}<input id="${id}" name="${name}" type="text" value="" autocomplete="off" spellcheck="false" placeholder="留空自动生成"></label>`;
+  modal(user ? '编辑用户' : '新增用户', `<form id="user-form" class="form-grid" data-id="${esc(user?.id || '')}" autocomplete="off">
+    <label>用户名<input name="name" value="${esc(user?.name || '')}" pattern="[A-Za-z0-9]{1,32}" maxlength="32" required autocomplete="off" spellcheck="false" placeholder="例如 alice"><p class="form-help">1–32 位英文字母或数字。</p></label>
     <div class="form-row">
-      <label>UUID<div class="password-wrap"><input id="user-uuid" name="uuid" type="password" value="${esc(user?.uuid || '')}" autocomplete="off" placeholder="留空自动生成"><button type="button" data-action="show-secret" data-target="user-uuid">显示</button></div></label>
-      <label>TUIC 密码<div class="password-wrap"><input id="user-tuic" name="tuic_pass" type="password" value="${esc(user?.tuic_pass || '')}" autocomplete="off" placeholder="留空自动生成"><button type="button" data-action="show-secret" data-target="user-tuic">显示</button></div></label>
+      ${credField('UUID', 'user-uuid', 'uuid', user?.uuid)}
+      ${credField('TUIC 密码', 'user-tuic', 'tuic_pass', user?.tuic_pass)}
     </div>
     <div class="form-row">
-      <label>SS-2022 用户密钥<div class="password-wrap"><input id="user-ss2022" name="ss2022_pass" type="password" value="${esc(user?.ss2022_pass || '')}" autocomplete="off" placeholder="留空自动生成"><button type="button" data-action="show-secret" data-target="user-ss2022">显示</button></div></label>
-      <label>Snell UserKey<div class="password-wrap"><input id="user-snell" name="snell_userkey" type="password" value="${esc(user?.snell_userkey || '')}" autocomplete="off" placeholder="留空自动生成"><button type="button" data-action="show-secret" data-target="user-snell">显示</button></div></label>
+      ${credField('SS-2022 用户密钥', 'user-ss2022', 'ss2022_pass', user?.ss2022_pass)}
+      ${credField('Snell UserKey', 'user-snell', 'snell_userkey', user?.snell_userkey)}
     </div>
     <div class="form-row">
       <label>流量额度（GiB）<input name="quota_gib" type="number" min="0" max="8388607" step="any" required value="${Number(user?.quota_bytes || 0) / 1073741824}"></label>
@@ -780,9 +789,19 @@ function userForm(user = null) {
     </div>
     <p class="form-help">上传＋下载合计，0 为不限额。</p>
     <label class="checkbox-label"><input name="enabled" type="checkbox" ${!user || user.enabled ? 'checked' : ''}>启用此用户</label>
-    <div><label>授权服务器</label><div class="node-choice">${active.length ? active.map(n => `<label><input type="checkbox" name="node_ids" value="${n.id}" ${user?.node_ids.includes(n.id) ? 'checked' : ''}>${esc(n.name)}<small>${n.online ? '在线' : '离线'}</small></label>`).join('') : '<p class="muted small">暂无服务器，可稍后授权。</p>'}</div></div>
+    <div><div class="choice-head"><label>授权服务器</label>${active.length > 1 ? '<div class="choice-actions"><button type="button" class="text-button" data-action="check-all" data-target="user-nodes-choice">全选</button><button type="button" class="text-button" data-action="check-none" data-target="user-nodes-choice">清空</button></div>' : ''}</div><div id="user-nodes-choice" class="node-choice">${active.length ? active.map(n => `<label><input type="checkbox" name="node_ids" value="${n.id}" ${user?.node_ids.includes(n.id) ? 'checked' : ''}>${esc(n.name)}<small>${n.online ? '在线' : '离线'}</small></label>`).join('') : '<p class="muted small">暂无服务器，可稍后授权。</p>'}</div></div>
     ${user ? '<p class="inline-note">修改认证资料后，需同步更新客户端。</p>' : ''}
     <div class="form-footer">${user ? `<button type="button" class="danger" data-action="reset-user" data-id="${user.id}">重置认证凭据</button>` : ''}<button type="button" data-action="close-modal">取消</button><button type="submit" class="primary">保存用户</button></div>
+  </form>`);
+}
+
+function nodeUsersForm(node) {
+  if (!node) return;
+  const selected = new Set(node.user_ids || []);
+  const users = state.users.filter(u => !u.deleted);
+  modal(node.name + ' · 授权用户', `<form id="node-users-form" class="form-grid" data-id="${esc(node.id)}">
+    <div><div class="choice-head"><label>授权用户</label>${users.length ? '<div class="choice-actions"><button type="button" class="text-button" data-action="check-all" data-target="node-users-choice">全选</button><button type="button" class="text-button" data-action="check-none" data-target="node-users-choice">清空</button></div>' : ''}</div><div id="node-users-choice" class="node-choice">${users.length ? users.map(u => `<label><input type="checkbox" name="user_ids" value="${esc(u.id)}" ${selected.has(u.id) ? 'checked' : ''}>${esc(u.name)}<small>${u.enabled ? (u.quota_blocked ? '额度用尽' : '已启用') : '已禁用'}</small></label>`).join('') : '<p class="muted small">暂无用户，请先新增用户。</p>'}</div><p class="form-help">勾选允许使用此服务器的用户；保存后节点将在约 60 秒内自动同步。</p></div>
+    <div class="form-footer"><button type="button" data-action="close-modal">取消</button><button type="submit" class="primary">保存授权</button></div>
   </form>`);
 }
 
@@ -884,6 +903,22 @@ async function handleUIAction(key, button) {
   } else if (key === 'join-done') {
     closeModal();
     setView('nodes');
+  } else if (key === 'check-all' || key === 'check-none') {
+    const box = $(button.dataset.target);
+    if (box) box.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = key === 'check-all'; });
+  } else if (key === 'reset-templates') {
+    const form = $('subscription-template-form');
+    if (!form) return;
+    if (!state.settings.default_clash_template) {
+      toast('正在读取默认模板，请稍后再试', true);
+      return;
+    }
+    const nameInput = form.elements.namedItem('node_name_template');
+    const clashInput = form.elements.namedItem('clash_template');
+    if (nameInput) nameInput.value = state.settings.default_node_name_template || '{{server}} · {{inbound}}';
+    if (clashInput) clashInput.value = state.settings.default_clash_template;
+    state.templatesDirty = true;
+    toast('已填入默认模板，请点击「保存模板」保存');
   }
 }
 
@@ -939,7 +974,12 @@ async function handleNodeAction(key, id) {
   else if (key === 'join-code') showJoin(await api('/api/admin/nodes/' + id + '/join-code', 'POST', {}));
   else if (key === 'rename-node') renameNode(state.nodes.find(n => n.id === id));
   else if (key === 'node-detail') nodeDetail(state.nodes.find(n => n.id === id));
-  else {
+  else if (key === 'node-users') {
+    const [usersData, nodesData] = await Promise.all([api('/api/admin/users'), api('/api/admin/nodes')]);
+    state.users = usersData.users;
+    state.nodes = nodesData.nodes;
+    nodeUsersForm(state.nodes.find(n => n.id === id));
+  } else {
     const changes = {
       'delete-node': ['', '归档并撤销此服务器授权？保留历史流量。离线代理可能仍在运行。'],
       'restore-node': ['restore', '恢复为未绑定服务器？需要重新签发接入码。'],
@@ -1004,7 +1044,7 @@ async function action(button) {
   const key = button.dataset.action;
   const id = button.dataset.id;
   if (!key) return;
-  if (['show-secret', 'copy', 'close-modal', 'join-done'].includes(key)) {
+  if (['show-secret', 'copy', 'close-modal', 'join-done', 'check-all', 'check-none', 'reset-templates'].includes(key)) {
     await handleUIAction(key, button);
     return;
   }
@@ -1013,7 +1053,7 @@ async function action(button) {
     if (key === 'refresh' && await refresh(true)) toast('已刷新');
     else if (['new-user', 'edit-user', 'quota-user', 'activity-user', 'traffic', 'toggle-user', 'delete-user', 'reset-user'].includes(key)) await handleUserAction(key, id);
     else if (['subscription', 'reset-subscription', 'invalidate-subscription'].includes(key)) await handleSubscriptionAction(key, id);
-    else if (['new-node', 'join-code', 'rename-node', 'node-detail', 'delete-node', 'restore-node', 'revoke-node'].includes(key)) await handleNodeAction(key, id);
+    else if (['new-node', 'join-code', 'rename-node', 'node-detail', 'node-users', 'delete-node', 'restore-node', 'revoke-node'].includes(key)) await handleNodeAction(key, id);
     else if (['check-update', 'apply-update'].includes(key)) await handleUpdateAction(key);
   } catch (error) {
     if (error.name !== 'AbortError') toast(error.message, true);
@@ -1097,7 +1137,7 @@ async function submitSettingsForm(form, data) {
 
 async function handleFormSubmit(event) {
   const form = event.target;
-  const known = ['login-form', 'user-form', 'node-form', 'rename-node-form', 'password-form', 'timezone-form', 'subscription-form', 'subscription-template-form', 'activity-filter-form', 'activity-retention-form'];
+  const known = ['login-form', 'user-form', 'node-form', 'rename-node-form', 'node-users-form', 'password-form', 'timezone-form', 'subscription-form', 'subscription-template-form', 'activity-filter-form', 'activity-retention-form'];
   if (!known.includes(form.id)) return;
   event.preventDefault();
   const submit = form.querySelector('button[type="submit"]');
@@ -1117,6 +1157,11 @@ async function handleFormSubmit(event) {
       await api('/api/admin/nodes/' + form.dataset.id, 'POST', { name: data.get('name') });
       closeModal();
       toast('服务器名称已更新');
+      await refresh(true);
+    } else if (form.id === 'node-users-form') {
+      const result = await api('/api/admin/nodes/' + form.dataset.id + '/users', 'POST', { user_ids: data.getAll('user_ids') });
+      closeModal();
+      toast(result.requires_sync ? '授权已提交，节点将在约 60 秒内自动同步' : '服务器授权已保存');
       await refresh(true);
     } else {
       await submitSettingsForm(form, data);
