@@ -76,6 +76,7 @@ type GroupStatus struct {
 	PrimaryFailures  int    `json:"primary_failures"`
 	PrimarySuccesses int    `json:"primary_successes"`
 	AllDown          bool   `json:"all_down"`
+	LastSwitchAt     int64  `json:"last_switch_at,omitempty"`
 }
 
 // StatusFile is the exact status.json schema written atomically each cycle.
@@ -605,6 +606,12 @@ func (m *Monitor) Cycle(ctx context.Context) ([]GroupStatus, error) {
 		}
 	}
 
+	lastSwitch := make(map[string]int64, len(m.lastGroups))
+	if !configChanged {
+		for _, g := range m.lastGroups {
+			lastSwitch[g.Tag] = g.LastSwitchAt
+		}
+	}
 	groups := make([]GroupStatus, 0, len(selectors))
 	for _, sel := range selectors {
 		tag := sel.Tag
@@ -628,6 +635,7 @@ func (m *Monitor) Cycle(ctx context.Context) ([]GroupStatus, error) {
 				_, _ = fmt.Fprintf(m.Stdout, "%s %s %s -> %s\n", time.Now().Format("2006-01-02 15:04:05"), tag, selected, desired)
 			}
 			selected = desired
+			lastSwitch[tag] = time.Now().Unix()
 		}
 
 		allDown := health[primary] != nil && !*health[primary] && health[backup] != nil && !*health[backup]
@@ -641,6 +649,7 @@ func (m *Monitor) Cycle(ctx context.Context) ([]GroupStatus, error) {
 			PrimaryFailures:  m.counters[primary].Bad,
 			PrimarySuccesses: m.counters[primary].Good,
 			AllDown:          allDown,
+			LastSwitchAt:     lastSwitch[tag],
 		})
 	}
 

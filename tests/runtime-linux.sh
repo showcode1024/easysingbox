@@ -46,7 +46,8 @@ jq 'del(.routing_rule_sets,.nodes[].block_cn,.nodes[].backup_landing_id) | .node
 "$plus" config apply
 pid="$(cat "$root/run/sing-box.pid")"
 "$core" check -c "$conf"
-"$plus" stats >/dev/null
+"$plus" stats | jq -e '.stat | type=="array"' >/dev/null
+"$plus" stats --table | grep -Eq '当前核心运行期间|暂无流量记录'
 for family in ipv4 ipv6; do
   jq --arg v "$family" '.ip_version=$v' tests/fixtures/runtime.json > "$root/full"
   "$plus" config render --state "$root/full" | jq --arg dir "$root/etc/sing-box/cert/" '(.inbounds[]|select(.type=="tuic").tls) |= .+{certificate_path:($dir+"tuic.crt"),key_path:($dir+"tuic.key")}' > "$root/full.json"

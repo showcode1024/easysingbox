@@ -13,6 +13,7 @@ type InboundInfo struct {
 	Port           int    `json:"port"`
 	Server         string `json:"server,omitempty"`
 	SNI            string `json:"sni,omitempty"`
+	Failover       string `json:"failover,omitempty"`
 	PublicKey      string `json:"public_key,omitempty"`
 	ShortID        string `json:"short_id,omitempty"`
 	SkipCertVerify bool   `json:"skip_cert_verify,omitempty"`

@@ -64,7 +64,7 @@ func NewServer(store *Store, origin string, dev bool, updateRepo string) (*Serve
 		PublicHost:    strings.ToLower(u.Host),
 		Dev:           dev,
 		Instance:      randomID(""),
-		Updater:       newUpdater(exe, updateRepo, dev),
+		Updater:       newUpdater(exe, updateRepo, store.Version, dev),
 		loginLimiter:  newRateLimiter(),
 		publicLimiter: newRateLimiter(),
 		pwSlots:       make(chan struct{}, 2),
@@ -431,6 +431,7 @@ func (s *Server) dispatchAdminGET(w http.ResponseWriter, r *http.Request, sess *
 		}
 		s.writeJSON(w, 200, v)
 	case "/api/admin/update/check":
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(35 * time.Second))
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		v, err := s.Updater.Check(ctx)
@@ -527,6 +528,7 @@ func (s *Server) dispatchAdminMutate(w http.ResponseWriter, r *http.Request, ses
 		s.writeJSON(w, 200, map[string]any{"ok": true})
 	case method == http.MethodPost && p == "/api/admin/update/apply":
 		sha, _ := data["expected_sha256"].(string)
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(125 * time.Second))
 		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 		defer cancel()
 		v, err := s.Updater.Apply(ctx, s.Store, actor, sha)

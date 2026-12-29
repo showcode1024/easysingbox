@@ -55,3 +55,62 @@ trap 'rm -rf -- "$root"' EXIT
   [[ "$out" == *"sing-box 已关闭"* ]]
   ! is_singbox_running
 )
+
+(
+  TEST_ROOT="$root/edit" SOURCE_ONLY=1
+  source ./install-singbox.sh
+  mkdir -p "$CONFIG_DIR"
+  echo '{"nodes":[{"type":"vless-direct"}],"landings":[{"id":"landing_a"},{"id":"landing_b"}]}' > "$STATE_FILE"
+  state_cli(){
+    case "$1" in
+      list-*) return 0 ;;
+      next-port) echo 10000 ;;
+      check-port) return 0 ;;
+      *) echo "$*" > "$root/action" ;;
+    esac
+  }
+  sync_failover_service(){ :; }
+  create_landing_inline(){ echo landing_new; }
+  add_node_wizard <<< $'1\n\ny\n2\n1'
+  grep -q -- '--landing landing_b --backup landing_a' "$root/action"
+  modify_node_wizard <<< $'1\n\n\nlanding\nlanding_b\nnew\n'
+  grep -q -- '--landing landing_b --backup landing_new' "$root/action"
+  rm "$root/action"
+  if modify_node_wizard <<< $'1\n\n\n2'; then exit 1; fi
+  if modify_node_wizard <<< $'1\n0'; then exit 1; fi
+  if add_node_wizard <<< $'1\n\ny\n3\n'; then exit 1; fi
+  test ! -f "$root/action"
+  detect_public_ip(){ echo 203.0.113.1; }
+  detect_location(){ echo "$1" > "$root/lookup"; echo 'XX|🌐|XX'; }
+  refresh_ip_wizard <<< $'1\nnode.example.org'
+  test ! -f "$root/lookup"
+  grep -qx 'set-ip --ip node.example.org --ip-version ipv4' "$root/action"
+  refresh_ip_wizard <<< $'1\n'
+  grep -qx 'set-ip --ip 203.0.113.1 --ip-version ipv4' "$root/action"
+  detect_location(){ echo 'JP|🇯🇵|日本'; }
+  refresh_ip_wizard <<< $'2\n2001:db8::1'
+  grep -q -- '--country JP --flag 🇯🇵 --loc 日本' "$root/action"
+  # New flags are only passed when the installed binary advertises them.
+  ensure_singbox_plus(){ :; }
+  SINGBOX_PLUS_BIN=fake_plus
+  fake_plus(){
+    if [ "$1" = --help ]; then echo "${features:-legacy}"; else echo "$*"; fi
+  }
+  test "$(show_traffic_stats)" = stats
+  features='stats [--table]  state node-edit --index N [--name NAME]'
+  test "$(show_traffic_stats)" = "stats --table --state $STATE_FILE"
+  modify_node_wizard <<< $'1\n\n\ndirect\n日本专线'
+  grep -q -- '--name 日本专线' "$root/action"
+)
+
+(
+  TEST_ROOT="$root/deps" SOURCE_ONLY=1
+  source ./install-singbox.sh
+  TEST_ROOT="" PKG_MANAGER=apt
+  pkg_install(){ echo "$*" > "$root/packages"; }
+  command(){ [[ " ${missing:-} " != *" $2 "* ]]; }
+  install_deps
+  test ! -f "$root/packages"
+  missing='flock ss' install_deps
+  grep -qx 'util-linux iproute2' "$root/packages"
+)

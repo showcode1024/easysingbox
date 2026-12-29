@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/failover"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
 )
 
@@ -16,6 +17,7 @@ func FormatNodesTable(st object) string {
 		return "（暂无节点）\n"
 	}
 	pool := map[string]object{}
+	var status failover.Snapshot
 	for _, l := range records(st, "landings") {
 		pool[str(l, "id")] = l
 	}
@@ -33,7 +35,7 @@ func FormatNodesTable(st object) string {
 				if bdisp == "" {
 					bdisp = bak
 				}
-				out += " (备:" + bdisp + ")"
+				out += " (备:" + bdisp + ") " + status.Summary(str(n, "tag"), str(n, "landing_id"), bak)
 			}
 		}
 		if schema.Protocol(str(n, "type")) == "ss2022" && n["block_cn"] == true {

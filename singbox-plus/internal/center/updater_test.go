@@ -41,7 +41,7 @@ func makeTestTarGz(t *testing.T, name string, payload []byte) []byte {
 
 func TestUpdaterMalformedRepoReturns400NoPanic(t *testing.T) {
 	for _, repo := range []string{"invalid", "/name", "owner/", "a/b/c"} {
-		u := newUpdater(filepath.Join(t.TempDir(), "center-panel"), repo, true)
+		u := newUpdater(filepath.Join(t.TempDir(), "center-panel"), repo, "1.0.0", true)
 		_, err := u.Check(context.Background())
 		var ae *APIError
 		if !errors.As(err, &ae) || ae.Status != 400 {
@@ -79,7 +79,7 @@ func TestUpdaterCheckMatchesBothTagPrefixesAndSHA256(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	u := newUpdater(exePath, "owner/repo", true)
+	u := newUpdater(exePath, "owner/repo", "1.0.0", true)
 	u.apiBase = srv.URL
 	u.releaseBase = srv.URL
 
@@ -87,7 +87,7 @@ func TestUpdaterCheckMatchesBothTagPrefixesAndSHA256(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	if info["remote_version"] != "1.2.3" || info["remote_sha256"] != sumHex {
+	if info["current_version"] != "1.0.0" || info["has_update"] != true || info["remote_version"] != "1.2.3" || info["remote_sha256"] != sumHex {
 		t.Fatalf("unexpected check result: %#v", info)
 	}
 
@@ -104,6 +104,58 @@ func TestUpdaterCheckMatchesBothTagPrefixesAndSHA256(t *testing.T) {
 	// Corrupted archive bytes must fail SHA256 verification with 502.
 	if _, err := u.Apply(context.Background(), store, "admin", sumHex); !errors.As(err, &ae) || ae.Status != 502 {
 		t.Fatalf("Apply corrupted archive: got %v, want 502", err)
+	}
+}
+
+func TestUpdateUsesRunningVersionAcrossPages(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.Version = "0.2.2"
+	panel, err := NewServer(store, "http://127.0.0.1", true, "owner/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tarName := fmt.Sprintf("center-panel-0.2.2-linux-%s.tar.gz", runtime.GOARCH)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "center-panel/0.2.2" {
+			t.Errorf("wrong User-Agent: %s", r.UserAgent())
+		}
+		if r.URL.Path == "/repos/owner/repo/releases" && r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("wrong per_page: %s", r.URL.Query().Get("per_page"))
+		}
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Link", `<https://example.invalid/?page=2>; rel="next"`)
+			fmt.Fprint(w, `[{"tag_name":"v1.14.11"},{"tag_name":"singbox-plus-v0.2.3","assets":[]}]`)
+		case "2":
+			fmt.Fprintf(w, `[{"tag_name":"singbox-plus-v0.2.2","assets":[{"name":%q},{"name":"SHA256SUMS"}]}]`, tarName)
+		default:
+			fmt.Fprintf(w, "%s  %s\n", strings.Repeat("a", 64), tarName)
+		}
+	}))
+	defer srv.Close()
+	u := panel.Updater
+	u.ExePath = filepath.Join(t.TempDir(), "center-panel")
+	u.apiBase, u.releaseBase = srv.URL, srv.URL
+	info, err := u.Check(context.Background())
+	if err != nil || info["current_version"] != store.Version || info["has_update"] != false || info["same_content"] != true {
+		t.Fatalf("check=%v err=%v", info, err)
+	}
+
+	pages := 0
+	loopSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		w.Header().Set("Link", `<https://example.invalid/?page=next>; rel="next"`)
+		fmt.Fprint(w, `[{"tag_name":"v1.14.11"}]`)
+	}))
+	defer loopSrv.Close()
+	u.apiBase = loopSrv.URL
+	var ae *APIError
+	if _, err := u.Check(context.Background()); !errors.As(err, &ae) || ae.Status != 404 || pages != 10 {
+		t.Fatalf("unbounded pagination: pages=%d err=%v", pages, err)
 	}
 }
 
@@ -130,6 +182,11 @@ func TestServerCookieClearAndStrictJSON(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
+	srv.setCookie(rec, "session", false)
+	if got := rec.Result().Cookies()[0].MaxAge; got != 7*24*3600 {
+		t.Fatalf("session lifetime = %d", got)
+	}
+	rec = httptest.NewRecorder()
 	srv.setCookie(rec, "", true)
 	cookies := rec.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].MaxAge != -1 {

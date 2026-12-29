@@ -5,7 +5,7 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.6"
+VERSION="2026.12.29.7"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
@@ -242,8 +242,22 @@ pkg_install() {
 
 install_deps() {
   [ -z "$TEST_ROOT" ] || return 0
-  local -a pkgs=(curl tar ca-certificates jq)
-  [ "$PKG_MANAGER" != "apk" ] && pkgs+=(util-linux iproute2) || pkgs+=(flock iproute2)
+  local tool
+  local -a pkgs=()
+  for tool in curl tar jq flock ss; do
+    command -v "$tool" >/dev/null 2>&1 && continue
+    case "$tool-$PKG_MANAGER" in
+      flock-apk) pkgs+=(flock) ;;
+      flock-*) pkgs+=(util-linux) ;;
+      ss-dnf|ss-yum) pkgs+=(iproute) ;;
+      ss-*) pkgs+=(iproute2) ;;
+      *) pkgs+=("$tool") ;;
+    esac
+  done
+  if [ ! -s /etc/ssl/certs/ca-certificates.crt ] && [ ! -s /etc/pki/tls/certs/ca-bundle.crt ] && [ ! -s /etc/ssl/cert.pem ]; then
+    pkgs+=(ca-certificates)
+  fi
+  [ "${#pkgs[@]}" -gt 0 ] || return 0
   pkg_install "${pkgs[@]}" || warn "部分依赖安装失败，请检查包管理器。"
 }
 
@@ -549,13 +563,14 @@ install_agent_service() {
 Description=sing-box center agent
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=${AGENT_CONFIG_FILE}
 [Service]
 Type=simple
 User=root
 Group=root
 UMask=0077
 ExecStart=${SINGBOX_PLUS_BIN} agent run --config ${AGENT_CONFIG_FILE}
-Restart=always
+Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=true
 [Install]
@@ -564,14 +579,21 @@ WantedBy=multi-user.target
     systemctl daemon-reload 2>/dev/null || true
   elif [ "$SERVICE_MANAGER" = "openrc" ]; then
     local sup='command_background="yes"'
-    openrc_has_supervise_daemon && sup=$'supervisor="supervise-daemon"\nrespawn_delay=5\nrespawn_max=0'
+    local cmd="$SINGBOX_PLUS_BIN" args="agent run --config ${AGENT_CONFIG_FILE}"
+    # supervise-daemon retries even clean exits without rerunning start_pre.
+    if openrc_has_supervise_daemon; then
+      sup=$'supervisor="supervise-daemon"\nrespawn_delay=5\nrespawn_max=1\nrespawn_period=30'
+      cmd=/bin/sh
+      args="-c 'test -s ${AGENT_CONFIG_FILE} || exit 0; exec ${SINGBOX_PLUS_BIN} $args'"
+    fi
     write_unit_file "$AGENT_OPENRC_FILE" 755 "#!/sbin/openrc-run
 description=\"sing-box center agent\"
 ${sup}
-command=\"${SINGBOX_PLUS_BIN}\"
-command_args=\"agent run --config ${AGENT_CONFIG_FILE}\"
+command=\"${cmd}\"
+command_args=\"${args}\"
 pidfile=\"${AGENT_PID_FILE}\"
 umask=\"0077\"
+start_pre() { [ -s \"${AGENT_CONFIG_FILE}\" ]; }
 depend() { need net; after firewall; }
 "
   fi
@@ -836,6 +858,28 @@ legacy_present() {
   [ -f "$LEGACY_STATE" ] || [ -f "$CONFIG_DIR/state.db" ] || [ -f "$LEGACY_AGENT" ]
 }
 
+migrate_agent_service() {
+  local content
+  case "$SERVICE_MANAGER" in
+    systemd)
+      grep -Fxq "ExecStart=${SINGBOX_PLUS_BIN} agent run --config ${AGENT_CONFIG_FILE}" "$AGENT_SYSTEMD_FILE" 2>/dev/null || return 0
+      grep -qx 'Restart=always' "$AGENT_SYSTEMD_FILE" || return 0
+      # Preserve local unit settings when updating an existing installation.
+      content="$(sed -e "s|^\\[Unit\\]$|[Unit]\\nConditionPathExists=${AGENT_CONFIG_FILE}|" -e 's/^Restart=always$/Restart=on-failure/' "$AGENT_SYSTEMD_FILE")" || return 1
+      write_unit_file "$AGENT_SYSTEMD_FILE" 644 "$content"$'\n' || return 1
+      systemctl daemon-reload || return 1
+      ;;
+    openrc)
+      grep -Fxq "command_args=\"agent run --config ${AGENT_CONFIG_FILE}\"" "$AGENT_OPENRC_FILE" 2>/dev/null || return 0
+      grep -qx 'description="sing-box center agent"' "$AGENT_OPENRC_FILE" || return 0
+      grep -q '^start_pre()' "$AGENT_OPENRC_FILE" && return 0
+      install_agent_service || return 1
+      ;;
+    *) return 0 ;;
+  esac
+  [ -f "$AGENT_CONFIG_FILE" ] || agent_service_disable
+}
+
 backup_upgrade() {
   [ -f "$STATE_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ] || [ -f "$CONFIG_FILE" ] || legacy_present || return 0
   local dir file active=0 rc=0
@@ -856,7 +900,11 @@ backup_upgrade() {
       copy_backup "$file" || exit 1
     done
   ) || rc=1
-  if [ "$active" = 1 ]; then agent_service_start || rc=1; fi
+  # Migrate the old managed unit after backing it up and before resuming the agent.
+  if [ "$rc" = 0 ] && [ -f "$STATE_FILE" ]; then
+    migrate_agent_service || rc=1
+  fi
+  if [ "$active" = 1 ] && [ -s "$AGENT_CONFIG_FILE" ]; then agent_service_start || rc=1; fi
   [ "$rc" = 0 ] || { err "升级备份失败，请检查 $dir"; return 1; }
   mapfile -t old_backups < <(ls -1dt "$CONFIG_DIR/backups"/upgrade.* 2>/dev/null || true)
   if [ "${#old_backups[@]}" -gt 3 ]; then
@@ -921,6 +969,18 @@ create_landing_inline() {
   printf '%s\n' "$id"
 }
 
+resolve_landing_id() {
+  local value="$1"
+  if [ "$value" = new ]; then
+    create_landing_inline
+  elif [[ "$value" =~ ^[0-9]+$ ]]; then
+    jq -er --arg n "$value" '($n | tonumber) as $i | if $i > 0 and $i <= (.landings | length) then .landings[$i-1].id else empty end' "$STATE_FILE" ||
+      { err "落地序号无效: $value"; return 1; }
+  else
+    printf '%s\n' "$value"
+  fi
+}
+
 add_node_wizard() {
   need_state
   step "添加节点"
@@ -943,13 +1003,12 @@ add_node_wizard() {
   read_line "是否使用落地中转？[y/N]: " out_choice || return $?
   if [[ "${out_choice,,}" =~ ^(y|yes)$ ]]; then
     state_cli list-landings
-    read_line "输入主落地 ID（留空则新建落地，0 取消）: " landing_id || return $?
+    read_line "输入主落地序号或 ID（留空或 new 新建，0 取消）: " landing_id || return $?
     [ "$landing_id" != "0" ] || return "$CANCEL_RC"
-    if [ -z "$landing_id" ]; then
-      landing_id="$(create_landing_inline)" || return $?
-    fi
+    landing_id="$(resolve_landing_id "${landing_id:-new}")" || return $?
     flags+=(--landing "$landing_id")
-    read_line "输入备用落地 ID（可选，回车跳过）: " backup_id || return $?
+    read_line "备用落地序号或 ID（new 新建，回车跳过）: " backup_id || return $?
+    backup_id="$(resolve_landing_id "$backup_id")" || return $?
     [ -z "$backup_id" ] || flags+=(--backup "$backup_id")
   fi
   if [ "$kind" = "ss2022" ]; then
@@ -967,7 +1026,7 @@ add_node_wizard() {
 modify_node_wizard() {
   need_state
   step "修改节点"
-  local count idx port sni out_mode lid bak psk ss_key block_cn node_type cur_out
+  local count idx port sni out_mode lid bak psk ss_key block_cn node_type cur_out name
   local -a flags=()
   count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
   if [ "$count" -eq 0 ]; then
@@ -985,6 +1044,10 @@ modify_node_wizard() {
   cur_out="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].outbound_type // "direct"' "$STATE_FILE")"
   flags=(--index "$idx")
   read_line "新端口（留空不改）: " port || return $?
+  if [ -n "$port" ] && { ! [[ "$port" =~ ^[1-9][0-9]{4}$ ]] || [ "$port" -gt 65535 ]; }; then
+    err "端口必须为 ${MIN_NODE_PORT}-65535。"
+    return 1
+  fi
   [ -z "$port" ] || flags+=(--port "$port")
   if [[ "$node_type" == vless* || "$node_type" == tuic* ]]; then
     read_line "新 SNI（仅此节点，留空不改）: " sni || return $?
@@ -997,17 +1060,28 @@ modify_node_wizard() {
     [ -z "$psk" ] || flags+=(--psk "$psk")
   fi
   read_line "出口模式 direct / landing（留空不改，当前 ${cur_out}）: " out_mode || return $?
+  case "$out_mode" in ""|direct|landing) ;; *) err "出口模式必须为 direct 或 landing。"; return 1 ;; esac
   [ -z "$out_mode" ] || flags+=(--outbound "$out_mode")
   if [ "$out_mode" = "landing" ] || { [ -z "$out_mode" ] && [ "$cur_out" = "landing" ]; }; then
     state_cli list-landings
-    read_line "主落地 ID（留空不改）: " lid || return $?
+    read_line "主落地序号或 ID（new 新建，留空不改）: " lid || return $?
+    lid="$(resolve_landing_id "$lid")" || return $?
+    if [ -z "$lid" ] && [ "$cur_out" != landing ]; then
+      err "切换到中转需要指定主落地。"
+      return 1
+    fi
     [ -z "$lid" ] || flags+=(--landing "$lid")
-    read_line "备落地 ID（none 清除，留空不改）: " bak || return $?
+    read_line "备落地序号或 ID（new 新建，none 清除，留空不改）: " bak || return $?
+    bak="$(resolve_landing_id "$bak")" || return $?
     [ -z "$bak" ] || flags+=(--backup "$bak")
   fi
   if [[ "$node_type" == ss2022* ]]; then
     read_line "SS-2022 禁 CN（true / false，留空不改）: " block_cn || return $?
     [ -z "$block_cn" ] || flags+=(--block-cn "$block_cn")
+  fi
+  if "$SINGBOX_PLUS_BIN" --help 2>/dev/null | grep -q 'state node-edit .*--name'; then
+    read_line "新节点名称（留空保留，自动名称随出口模式变化）: " name || return $?
+    [ -z "$name" ] || flags+=(--name "$name")
   fi
   state_cli node-edit "${flags[@]}" || return 1
   sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
@@ -1179,15 +1253,27 @@ refresh_ip_wizard() {
   read_line "公网 IP 或域名 [${ip}]: " input_ip
   ip="${input_ip:-$ip}"
   [ -n "$ip" ] || { err "IP 不能为空"; return 1; }
-  loc_info="$(detect_location "$ip")"
-  IFS='|' read -r cc flag loc <<<"$loc_info"
-  state_cli set-ip --ip "$ip" --ip-version "$ip_ver" --country "$cc" --flag "$flag" --loc "$loc" || return 1
+  local -a location=()
+  if [[ "$ip" == *:* || "$ip" =~ ^[0-9.]+$ ]]; then
+    loc_info="$(detect_location "$ip")"
+    IFS='|' read -r cc flag loc <<<"$loc_info"
+    if [ "$cc" != XX ] && [ -n "$cc" ]; then
+      location=(--country "$cc" --flag "$flag" --loc "$loc")
+    else
+      warn "地区探测失败，保留原有地区。"
+    fi
+  fi
+  state_cli set-ip --ip "$ip" --ip-version "$ip_ver" "${location[@]}" || return 1
   ok "已刷新展示 IP 与导出文件（未重启 sing-box）。"
 }
 
 show_traffic_stats() {
   ensure_singbox_plus || return 1
-  "$SINGBOX_PLUS_BIN" stats || return 1
+  if "$SINGBOX_PLUS_BIN" --help 2>/dev/null | grep -q 'stats .*--table'; then
+    "$SINGBOX_PLUS_BIN" stats --table --state "$STATE_FILE"
+  else
+    "$SINGBOX_PLUS_BIN" stats
+  fi
 }
 
 pick_export_user() {

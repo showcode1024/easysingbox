@@ -82,3 +82,32 @@ FAKE
   install_wizard
   test "$(grep -E '^state node-add|^config apply' "$root/calls")" = 'config apply'
 )
+
+# Upgrade the old unit while the agent is paused. Keep the old file in the backup.
+(
+  TEST_ROOT="$root/service" SOURCE_ONLY=1
+  source ./install-singbox.sh
+  SERVICE_MANAGER=systemd
+  systemctl(){ [ "$1" != is-active ]; }
+  mkdir -p "$CONFIG_DIR" "$(dirname "$AGENT_CONFIG_FILE")" "$(dirname "$AGENT_SYSTEMD_FILE")"
+  echo '{}' > "$STATE_FILE"
+  echo '{"node_token":"test"}' > "$AGENT_CONFIG_FILE"
+  printf '[Unit]\n[Service]\nExecStart=%s agent run --config %s\nRestart=always\nNice=5\n' "$SINGBOX_PLUS_BIN" "$AGENT_CONFIG_FILE" > "$AGENT_SYSTEMD_FILE"
+  backup_upgrade
+  grep -Fxq "ConditionPathExists=$AGENT_CONFIG_FILE" "$AGENT_SYSTEMD_FILE"
+  grep -qx Restart=on-failure "$AGENT_SYSTEMD_FILE"
+  grep -qx Nice=5 "$AGENT_SYSTEMD_FILE"
+  grep -qx Restart=always "$UPGRADE_BACKUP$AGENT_SYSTEMD_FILE"
+  SERVICE_MANAGER=openrc
+  openrc_has_supervise_daemon(){ return 0; }
+  mkdir -p "$(dirname "$AGENT_OPENRC_FILE")"
+  printf 'description="sing-box center agent"\ncommand_args="agent run --config %s"\nrespawn_max=0\n' "$AGENT_CONFIG_FILE" > "$AGENT_OPENRC_FILE"
+  migrate_agent_service
+  grep -qx respawn_max=1 "$AGENT_OPENRC_FILE"
+  source "$AGENT_OPENRC_FILE"
+  start_pre
+  rm "$AGENT_CONFIG_FILE"
+  if start_pre; then exit 1; fi
+  test "$command" = /bin/sh
+  [[ "$command_args" == *"test -s $AGENT_CONFIG_FILE || exit 0;"* ]]
+)

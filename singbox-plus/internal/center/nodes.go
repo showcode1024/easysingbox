@@ -304,6 +304,9 @@ func (s *Store) authNode(q querier, id, token string) (rev int64, desiredHash, l
 	var tokenHash sql.NullString
 	err = q.QueryRow("SELECT status,token_hash,revision,desired_hash,last_report_id FROM nodes WHERE id=?", id).
 		Scan(&status, &tokenHash, &rev, &desiredHash, &lastReportID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, "", "", err
+	}
 	if err != nil || status != "active" || !tokenHash.Valid ||
 		subtle.ConstantTimeCompare([]byte(tokenHash.String), []byte(sha256Hex(token))) != 1 {
 		return 0, "", "", apiErr(401, "节点凭据已失效", "auth_invalid")

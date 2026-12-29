@@ -27,7 +27,7 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
 
 同时指定多个协议时，脚本会一次性校验并应用全部节点。端口冲突时，本批次不会添加任何节点。
 
-在 `sb` 中修改 VLESS 或 TUIC 的 SNI、SS-2022 服务端密钥只影响所选节点。未单独设置的节点继续沿用全局默认值。修改端口或切换直出与中转时，自动生成的标签会同步更新。
+在 `sb` 中修改 VLESS 或 TUIC 的 SNI、SS-2022 服务端密钥只影响所选节点。未单独设置的节点继续沿用全局默认值。修改端口或切换直出与中转时，自动生成的标签会同步更新。切换出口时自动名称会同步调整，手动改名后保留自定义名称。主备落地可输入序号、ID 或 `new` 新建。刷新展示地址时，填写域名或地区探测失败会保留原有地区。
 
 ### 3. 更新面板与旧版保护
 
@@ -43,12 +43,12 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/si
 
 1. **`singbox-plus`**（节点端辅助工具，**不含 SQLite**）：
    - `wrap`：不可变分片日志轮转（4 MiB × 保留 2 个历史分片）；
-   - `stats`：零依赖 h2c gRPC V2Ray StatsService 查询；
+   - `stats` 默认输出原始 JSON，`stats --table` 按用户、入站、出站显示本次核心运行期间的流量。使用旧版二进制时，菜单保留 JSON 输出并隐藏改名选项。
    - `parse-landing`：落地分享链接（VLESS Reality / TUIC v5 / SOCKS5 / Shadowsocks）规范化解析；
    - `failover`：主备落地自动故障切换与回切；
    - `config`：`sb.json` 渲染、导出、`sing-box check` 校验、原子提交与 `.recovery` 回滚；
    - `state`：节点 / 落地 / 用户 / 分流域名 / Rule Set / 展示 IP 的强类型 CRUD 与中文表格输出；
-   - `agent`：Protocol v2 轻量中控客户端（60s 单循环采样与同步、幂等 `report_id` 防双计、纯内存域名/来源 IP 每日计数聚合、`401` 自动解绑回归单机）。
+   - `agent` 使用 Protocol v2，每 60 秒采样同步，使用 `report_id` 防双计，按天聚合域名和来源 IP。仅收到中控明确的 `401 auth_invalid` 时自动解绑并恢复单机管理。
 2. **`center-panel`**（可选网页中控，纯 Go + `modernc.org/sqlite` + `//go:embed`）：
    - 单文件静态二进制，内置网页界面与 10 张 SQLite 表（`admins`, `sessions`, `settings`, `nodes`, `users`, `assignments`, `traffic_daily`, `traffic_total`, `activity_daily`, `audit`）；
    - 仅保留 2 个 Agent 接口：`POST /api/agent/join` 与 `POST /api/agent/sync`；
@@ -69,7 +69,7 @@ sb
 
 ```text
 ==============================
- sing-box 管理面板  v2026.12.29.6
+ sing-box 管理面板  v2026.12.29.7
 ==============================
 1)  查看节点直链
 2)  查看 Clash YAML
@@ -116,6 +116,7 @@ center-panel --uninstall-service
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:8099;
+    proxy_read_timeout 140s;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Real-IP $remote_addr;
@@ -136,6 +137,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o center-panel ./cmd/center-pane
 
 ### 配置生效与订阅
 
+- 新登录的中控会话有效期为 7 天。订阅弹窗可分别复制通用、Clash / Mihomo 和 V2Ray 链接。
+- 增删或修改入口、刷新地址后，节点会在本地提交完成后通知运行中的 Agent 立即同步。通知失败时仍有定期同步。主备落地的探测结果显示在节点表和中控服务器详情中，中控显示最近一次同步的快照。上次切换时间仅记录当前监控进程观测到的切换。
 - 节点在核心重启前尝试通知运行中的 Agent 采样。Agent 不在线、采样异常或超时仍可能产生统计缺口。用户改名等未改变核心配置的操作通常无需重启。增删生效用户或更换生效凭据仍可能重启核心，短暂中断现有连接。
 - 本地导出和中控订阅共享四种协议的代理参数与分享链接编码。本地 YAML 默认包含 `DIRECT` 和 `GEOIP,CN,DIRECT`，中控默认使用 `MATCH,PROXY`，可在设置中自定义模板。
 

@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	// Version is overridden at build time via -ldflags "-X ...".
+	// Version is the fallback for builds without an injected main.Version.
 	Version = "2026.12.29.1"
 
 	TrafficRetentionDays        = 180
@@ -29,7 +29,7 @@ const (
 	OnlineSeconds               = 150
 	MaxChartDays                = 90
 	PasswordIterations          = 600000
-	SessionSeconds              = 8 * 3600
+	SessionSeconds              = 7 * 24 * 3600
 	CookieName                  = "center_session"
 	DefaultNodeNameTemplate     = "{{server}} · {{inbound}}"
 	DefaultClashTemplate        = "mixed-port: 7890\nallow-lan: false\nmode: rule\nipv6: true\nlog-level: info\nproxies:\n{{proxies}}\nproxy-groups:\n  - name: {{group_name}}\n    type: select\n    proxies: {{proxy_names}}\nrules:\n{{rules}}\n"

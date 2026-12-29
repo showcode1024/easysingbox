@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/failover"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/model"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
@@ -85,6 +86,7 @@ func Inbounds(state map[string]any) ([]model.InboundInfo, error) {
 		return nil, fmt.Errorf("入口清单缺失或损坏")
 	}
 	result := make([]model.InboundInfo, 0, len(nodes))
+	var status failover.Snapshot
 	for _, raw := range nodes {
 		n, ok := raw.(map[string]any)
 		if !ok || field(n["type"], 64) == "" {
@@ -110,6 +112,10 @@ func Inbounds(state map[string]any) ([]model.InboundInfo, error) {
 			Tag:    tag,
 			Port:   port,
 			Server: server,
+		}
+		if backup, _ := n["backup_landing_id"].(string); backup != "" && n["outbound_type"] == "landing" {
+			primary, _ := n["landing_id"].(string)
+			info.Failover = status.Summary(tag, primary, backup)
 		}
 		switch proto {
 		case "ss2022":

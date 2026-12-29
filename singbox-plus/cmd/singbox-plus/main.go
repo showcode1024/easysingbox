@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/agent"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/config"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/failover"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/landing"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/logrot"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/v2stats"
 )
 
@@ -65,12 +67,13 @@ func printUsage(w io.Writer) {
 Commands:
   version                                 Print binary version
   wrap --dir <dir> [opts] -- <cmd> [...]  Wrap a child process with line-boundary log rotation
-  stats [opts]                            Query sing-box V2Ray StatsService via plaintext h2c gRPC
+  stats [--table] [opts]                  Query V2Ray StatsService (default JSON)
   parse-landing [--json]                  Parse and validate landing share URI or JSON from stdin
   failover [opts] | <config> <status>     Run primary/backup landing failover monitor
   config [normalize|render|info|yaml|write|apply|recover|restart]  Render or apply local state
   state <subcommand> [flags]              Manage sb.json (init/validate/list/CRUD/set-ip)
   state node-add-batch type=port ...      Add direct nodes and apply once
+  state node-edit --index N [--name NAME]  Edit an inbound
   agent [opts] <subcommand> [sub-flags]   Run or manage the HTTPS center node agent
 
 Run "singbox-plus <command> -h" for command-specific options.
@@ -123,6 +126,8 @@ func runStats(args []string) int {
 	fs := flag.NewFlagSet("stats", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	addr := fs.String("addr", v2stats.DefaultAddr, "V2Ray API host:port")
+	table := fs.Bool("table", false, "show traffic by user, inbound and outbound")
+	state := fs.String("state", paths.StateFile(), "sb.json for traffic labels")
 	timeout := fs.Duration("timeout", 5*time.Second, "gRPC request timeout")
 
 	if err := fs.Parse(args); err != nil {
@@ -147,6 +152,14 @@ func runStats(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "stats: %v\n", err)
 		return 1
+	}
+	if *table {
+		st, err := fsutil.ReadJSONMap(*state, int64(paths.DefaultMaxBody*4))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "无法读取本地名称，显示原始统计标识。")
+		}
+		fmt.Print(config.FormatTrafficTable(st, resp.Stat))
+		return 0
 	}
 	raw, err := resp.MarshalJSONBytes()
 	if err != nil {

@@ -15,7 +15,7 @@ import (
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 )
 
-// ErrUnauthorized matches HTTP 401 responses returned by the center server.
+// ErrUnauthorized means the center explicitly revoked the node credential.
 var ErrUnauthorized = errors.New("center authorization invalid")
 
 // HTTPError represents a non-2xx HTTP response from the center server.
@@ -32,9 +32,9 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("center HTTP %d", e.Status)
 }
 
-// Is lets errors.Is(err, ErrUnauthorized) match HTTP 401 errors.
+// A proxy or an authentication gateway can also return 401.
 func (e *HTTPError) Is(target error) bool {
-	return target == ErrUnauthorized && e.Status == http.StatusUnauthorized
+	return target == ErrUnauthorized && e.Status == http.StatusUnauthorized && e.Code == "auth_invalid"
 }
 
 // Client sends protocol v2 JSON requests to the center server without proxies or redirects.
@@ -123,7 +123,9 @@ func (c *Client) post(ctx context.Context, path, token string, payload any, out 
 			Error string `json:"error"`
 			Code  string `json:"code"`
 		}
-		_ = json.Unmarshal(raw, &errBody)
+		if json.Unmarshal(raw, &errBody) != nil {
+			errBody.Code = ""
+		}
 		msg := errBody.Error
 		if msg == "" {
 			msg = strings.TrimSpace(string(raw))

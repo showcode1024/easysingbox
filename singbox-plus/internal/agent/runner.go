@@ -111,6 +111,21 @@ func SampleViaSocket(ctx context.Context, sockPath string) error {
 	return err
 }
 
+// NotifySync queues a normal sync in the running daemon. Never start an
+// independent sync or wait for the center on the local configuration path.
+func NotifySync(ctx context.Context, sockPath string) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	_ = conn.SetWriteDeadline(deadline)
+	_ = json.NewEncoder(conn).Encode(socketRequest{Cmd: "sync-once"})
+}
+
 func forwardSocket(ctx context.Context, sockPath string, req socketRequest) (bool, map[string]any, error) {
 	if sockPath == "" {
 		return false, nil, nil

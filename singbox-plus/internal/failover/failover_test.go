@@ -181,7 +181,7 @@ func TestFailoverAndRecoveryLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cycle 2: %v", err)
 	}
-	if groups[0].Selected != "backup-out" || mock.getSelected() != "backup-out" {
+	if groups[0].Selected != "backup-out" || mock.getSelected() != "backup-out" || groups[0].LastSwitchAt == 0 {
 		t.Fatalf("expected switch to backup-out, got %+v", groups[0])
 	}
 	if !strings.Contains(stdout.String(), "failover-node1 primary-out -> backup-out") {
@@ -194,7 +194,7 @@ func TestFailoverAndRecoveryLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cycle 3: %v", err)
 	}
-	if groups[0].Selected != "backup-out" || groups[0].PrimarySuccesses != 1 {
+	if groups[0].Selected != "backup-out" || groups[0].PrimarySuccesses != 1 || groups[0].LastSwitchAt == 0 {
 		t.Fatalf("cycle 3 unexpected: %+v", groups[0])
 	}
 

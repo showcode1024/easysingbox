@@ -119,7 +119,7 @@ function cancelRequests() {
   state.refreshTask = null;
 }
 
-async function api(path, method = 'GET', body, { signal } = {}) {
+async function api(path, method = 'GET', body, { signal, timeout = REQUEST_TIMEOUT_MS } = {}) {
   const epoch = state.epoch;
   const controller = new AbortController();
   const headers = {};
@@ -132,7 +132,7 @@ async function api(path, method = 'GET', body, { signal } = {}) {
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, timeout);
 
   try {
     if (method !== 'GET') {
@@ -499,7 +499,7 @@ function renderUpdateStatus() {
   const info = state.updateInfo;
   if (!info) return `<p class="form-help">当前版本：<strong>v${esc(state.session?.version || '')}</strong>。点击下方按钮从 GitHub 检查最新版本。</p>`;
   if (!info.can_write) return `<p class="form-error">当前版本 v${esc(info.current_version)}，远端版本 v${esc(info.remote_version)}。当前进程无写权限，无法在线更新。</p>`;
-  if (info.same_content) return `<p class="form-help">当前版本：<strong>v${esc(info.current_version)}</strong>（已与远端 v${esc(info.remote_version)} 完全一致）。</p>`;
+  if (info.same_content) return `<p class="form-help">当前版本：<strong>v${esc(info.current_version)}</strong>（已与远端 v${esc(info.remote_version)} 版本号相同）。</p>`;
   return `<p class="form-help">当前版本：<strong>v${esc(info.current_version)}</strong> → 发现新版：<strong>v${esc(info.remote_version)}</strong>（摘要 <span class="mono">${esc(info.remote_sha256.slice(0, 12))}</span>）。更新前会自动备份旧版并进行数据库自检。</p>`;
 }
 
@@ -720,13 +720,16 @@ function renderSubscription(data) {
   const origin = (state.session.origin || location.origin).replace(/\/$/, '');
   const allowed = data.enabled && !data.quota_blocked && data.nodes_count > 0 && data.subscription_enabled !== false && !data.subscription_expired;
   const url = origin + data.url;
+  const links = [['自动识别', 'universal', data.url], ['Clash / Mihomo', 'clash', data.clash], ['V2Ray', 'v2ray', data.v2ray]]
+    .filter(([, , path]) => path)
+    .map(([label, key, path]) => `<section class="subscription-link"><div class="copy-row"><strong>${label}</strong><button data-action="copy" data-target="sub-${key}">复制链接</button></div><div class="code-box" id="sub-${key}">${esc(origin + path)}</div></section>`).join('');
   const downloadRow = allowed ? `<div class="subscription-download-row"><label for="subscription-format">下载格式</label><select id="subscription-format"><option value="clash">Clash / Mihomo</option><option value="v2ray">V2Ray</option></select><a id="subscription-download" class="inline-link" data-url="${esc(url)}" href="${esc(url + '?format=clash')}" download>下载</a></div>` : '';
   const warning = data.subscription_enabled === false ? '订阅已失效' : data.subscription_expired ? '订阅已过期' : !data.enabled ? '用户已禁用' : data.quota_blocked ? '流量额度已用尽' : '';
   modal(data.name + ' · 订阅', `
     <div class="subscription-summary"><span>${data.nodes_count} 个节点</span><span>${data.quota_period === 'monthly' ? '每月额度' : '累计额度'}</span></div>
     ${warning ? `<div class="notice">${warning}</div>` : ''}
     <div class="detail-metrics"><div><span>已用</span><strong>${bytes(data.quota_used)}</strong></div><div><span>额度</span><strong>${data.quota_bytes ? bytes(data.quota_bytes) : '不限'}</strong></div><div><span>剩余</span><strong>${data.quota_remaining === null ? '不限' : bytes(data.quota_remaining)}</strong></div></div>
-    <div class="form-grid"><section class="subscription-link"><div class="copy-row"><strong>订阅链接</strong><button data-action="copy" data-target="sub-universal">复制链接</button></div><div class="code-box" id="sub-universal">${esc(url)}</div>${downloadRow}</section></div>
+    <div class="form-grid">${links}${downloadRow}</div>
     ${data.missing.length ? `<p class="form-help">以下入口缺少订阅信息，请更新节点端脚本并同步：${data.missing.map(esc).join('、')}</p>` : ''}
     ${data.quota_reset && data.quota_bytes ? `<p class="form-help">下次重置：${stamp(data.quota_reset)}（${tzName()}）</p>` : ''}
     <form id="subscription-form" data-id="${esc(data.id)}" class="form-grid subscription-settings">
@@ -842,6 +845,7 @@ async function showTraffic(uid, selectedMonth) {
 }
 
 function nodeDetail(n) {
+  const failover = n.inbounds.filter(i => i.failover);
   modal(n.name + ' · 详情', `<div class="form-grid">
     <div>${nodeBadge(n)}</div>
     <div class="node-line"><span>服务器 ID</span><b class="mono">${esc(n.id)}</b></div>
@@ -850,10 +854,11 @@ function nodeDetail(n) {
     <div class="node-line"><span>最后心跳</span><b>${stamp(n.last_seen)}</b></div>
     <div class="node-line"><span>已应用 / 目标版本</span><b>${n.applied_revision} / ${n.revision}</b></div>
     ${n.last_error ? `<div class="node-error">${esc(n.last_error)}</div>` : ''}
-    <div><h3>注册时的入口信息</h3>${n.inbounds.length ? `<div class="table-scroll"><table><thead><tr><th>名称</th><th>类型</th><th>端口</th></tr></thead><tbody>${n.inbounds.map(i => `<tr><td>${esc(i.name)}</td><td>${esc(i.type)}</td><td>${Number(i.port)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted small">注册时没有入口节点。</p>'}</div>
+    <div><h3>最近同步的入口信息</h3>${n.inbounds.length ? `<div class="table-scroll"><table><thead><tr><th>名称</th><th>类型</th><th>地址</th><th>端口</th><th>SNI</th></tr></thead><tbody>${n.inbounds.map(i => `<tr><td>${esc(i.name)}</td><td>${esc(i.type)}</td><td>${esc(i.server || '—')}</td><td>${Number(i.port)}</td><td>${esc(i.sni || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted small">暂无入口节点。</p>'}</div>
+    ${failover.length ? `<div><h3>主备落地（最近同步）</h3>${failover.map(i => `<div class="node-line"><span>${esc(i.name)}</span><b>${n.online ? esc(i.failover) : '状态已过期'}</b></div>`).join('')}</div>` : ''}
     ${['revoked', 'detached'].includes(n.status) ? '<p class="inline-note">中控已停止接受此服务器的同步。服务器上保留的代理配置可能仍在运行，需在节点本机确认。</p>' : ''}
     <div class="form-footer"><button data-action="close-modal">关闭</button></div>
-  </div>`);
+  </div>`, true);
 }
 
 async function handleUIAction(key, button) {
@@ -952,7 +957,7 @@ async function handleUpdateAction(key) {
   const box = $('update-status');
   if (key === 'check-update') {
     if (box) box.innerHTML = '<p class="form-help">正在连接远端检查最新版本…</p>';
-    state.updateInfo = await api('/api/admin/update/check');
+    state.updateInfo = await api('/api/admin/update/check', 'GET', undefined, { timeout: 40000 });
     if (box) box.innerHTML = renderUpdateStatus();
     const apply = document.querySelector('[data-action="apply-update"]');
     if (apply) {
@@ -969,7 +974,7 @@ async function handleUpdateAction(key) {
     : `确认将中控从 v${info.current_version} 更新到 v${info.remote_version} 并重启服务？数据库会完整保留。`;
   if (!confirm(tip)) return;
   if (box) box.innerHTML = '<p class="form-help">正在下载、自检并应用更新…</p>';
-  const res = await api('/api/admin/update/apply', 'POST', { expected_sha256: info.remote_sha256 });
+  const res = await api('/api/admin/update/apply', 'POST', { expected_sha256: info.remote_sha256 }, { timeout: 135000 });
   toast('更新已写入，正在重启中控服务…');
   if (box) box.innerHTML = `<p class="form-help">已更新至 v${esc(res.new_version)}，正在等待服务重启恢复…</p>`;
   for (let i = 0; i < 25; i++) {

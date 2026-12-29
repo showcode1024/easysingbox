@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/schema"
@@ -83,7 +86,7 @@ type NodeAddOptions struct {
 	BlockCN bool
 }
 
-func makeNodeName(st object, kind, outbound string) string {
+func nodeNameBase(st object, kind, outbound string) string {
 	flag := str(st, "flag")
 	loc := str(st, "loc")
 	base := kind
@@ -93,6 +96,11 @@ func makeNodeName(st object, kind, outbound string) string {
 	if outbound == "landing" {
 		base += "-relay"
 	}
+	return base
+}
+
+func makeNodeName(st object, kind, outbound string) string {
+	base := nodeNameBase(st, kind, outbound)
 	used := map[string]bool{}
 	for _, n := range records(st, "nodes") {
 		used[str(n, "name")] = true
@@ -100,13 +108,12 @@ func makeNodeName(st object, kind, outbound string) string {
 	if !used[base] {
 		return base
 	}
-	for i := 2; i < 1000; i++ {
+	for i := 2; ; i++ {
 		cand := fmt.Sprintf("%s-%d", base, i)
 		if !used[cand] {
 			return cand
 		}
 	}
-	return base
 }
 
 func findLanding(st object, id string) object {
@@ -235,6 +242,7 @@ func appendNode(st object, opts NodeAddOptions) (object, error) {
 // NodeEditOptions defines optional mutations on an existing 1-based node index.
 type NodeEditOptions struct {
 	Index     int
+	Name      string
 	Port      int
 	SNI       string
 	PSK       string
@@ -247,6 +255,9 @@ type NodeEditOptions struct {
 
 // NodeEdit modifies an existing node by 1-based index and applies config.
 func (o StateOps) NodeEdit(ctx context.Context, opts NodeEditOptions) error {
+	if opts.Outbound != "" && opts.Outbound != "direct" && opts.Outbound != "landing" {
+		return fmt.Errorf("出口模式必须为 direct 或 landing")
+	}
 	unlock, err := o.lock(ctx)
 	if err != nil {
 		return err
@@ -264,7 +275,19 @@ func (o StateOps) NodeEdit(ctx context.Context, opts NodeEditOptions) error {
 	oldType, oldPort := str(node, "type"), port(node)
 	kind := schema.Protocol(oldType)
 	spec := schema.Protocols[kind]
-	if opts.Port > 0 {
+	if opts.Name != "" {
+		name := strings.TrimSpace(opts.Name)
+		if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 160 || strings.IndexFunc(opts.Name, unicode.IsControl) >= 0 {
+			return fmt.Errorf("节点名称须为 1–160 个字符，不能包含控制字符")
+		}
+		for i, other := range nodes {
+			if i != opts.Index-1 && str(other, "name") == name {
+				return fmt.Errorf("节点名称已存在: %s", name)
+			}
+		}
+		node["name"], node["custom_name"] = name, true
+	}
+	if opts.Port != 0 {
 		if err := checkPortInState(st, opts.Port, spec.Network, str(node, "tag")); err != nil {
 			return err
 		}
@@ -333,6 +356,15 @@ func (o StateOps) NodeEdit(ctx context.Context, opts NodeEditOptions) error {
 		node["backup_landing_id"] = opts.Backup
 	}
 	tag, newType := str(node, "tag"), str(node, "type")
+	if newType != oldType && node["custom_name"] != true {
+		// Older states have no marker. Only rename a known generated label.
+		oldBase := nodeNameBase(st, kind, "direct")
+		auto := regexp.MustCompile("^" + regexp.QuoteMeta(oldBase) + `(-relay)?(-[0-9]+)?$`)
+		if auto.MatchString(str(node, "name")) {
+			node["name"] = ""
+			node["name"] = makeNodeName(st, kind, str(node, "outbound_type"))
+		}
+	}
 	if (port(node) != oldPort || newType != oldType) && generatedNodeTag.MatchString(tag) {
 		node["tag"] = nodeTag(st, newType, port(node), tag)
 	}

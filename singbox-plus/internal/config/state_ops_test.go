@@ -5,13 +5,16 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/inventory"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/v2stats"
 )
 
 func newTestStateOps(t *testing.T) (StateOps, *fakeService) {
@@ -84,11 +87,16 @@ func TestStateOpsCRUDPortConflictsManagedGuardAndSetIP(t *testing.T) {
 	}
 
 	// Edit node to direct, then landing delete succeeds.
+	for _, invalid := range []NodeEditOptions{{Index: 1, Outbound: "2", Port: 21000}, {Index: 1, Port: -1}} {
+		if err := ops.NodeEdit(ctx, invalid); err == nil {
+			t.Fatalf("accepted invalid edit: %+v", invalid)
+		}
+	}
 	if err := ops.NodeEdit(ctx, NodeEditOptions{Index: 1, Outbound: "direct"}); err != nil {
 		t.Fatalf("NodeEdit direct: %v", err)
 	}
-	if st, err := ops.read(); err != nil || records(st, "nodes")[0]["tag"] != "vless-direct-20001" {
-		t.Fatal("node tag still indicates relay mode")
+	if st, err := ops.read(); err != nil || records(st, "nodes")[0]["tag"] != "vless-direct-20001" || records(st, "nodes")[0]["name"] != "JPTokyo-vless" {
+		t.Fatal("node tag or name still indicates relay mode")
 	}
 	if err := ops.LandingDel(ctx, 1); err != nil {
 		t.Fatalf("LandingDel after unlink: %v", err)
@@ -123,6 +131,12 @@ func TestStateOpsCRUDPortConflictsManagedGuardAndSetIP(t *testing.T) {
 	}
 
 	// SetIP must NOT restart sing-box.
+	if err := ops.SetIP(ctx, "ddns.example.org", "ipv4", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := ops.read(); err != nil || st["country_code"] != "JP" || st["loc"] != "Tokyo" || st["flag"] != "JP" {
+		t.Fatalf("lost location metadata: %v", err)
+	}
 	startsBefore := svc.starts
 	if err := ops.SetIP(ctx, "198.51.100.99", "ipv4", "SG", "SG", "Singapore"); err != nil {
 		t.Fatalf("SetIP: %v", err)
@@ -211,6 +225,90 @@ func TestNodeAddBatchAppliesOnce(t *testing.T) {
 	}
 	if st, err := ops.read(); err != nil || len(records(st, "nodes")) != 4 || svc.checks != 1 || svc.starts != 1 {
 		t.Fatalf("expected four nodes applied once, checks=%d starts=%d", svc.checks, svc.starts)
+	}
+}
+
+func TestTrafficTable(t *testing.T) {
+	st := object{"users": []any{object{"stats_key": "u_123", "name": "alice"}}, "nodes": []any{object{"tag": "v1", "name": "入口一"}}}
+	got := FormatTrafficTable(st, []v2stats.Stat{
+		{Name: "user>>>u_123>>>traffic>>>uplink", Value: 1024},
+		{Name: "user>>>u_123>>>traffic>>>downlink", Value: 2048},
+		{Name: "inbound>>>v1>>>traffic>>>downlink", Value: 1048576},
+		{Name: "outbound>>>direct>>>traffic>>>uplink", Value: 123},
+	})
+	for _, label := range []string{"alice", "入口一", "direct", "3.00 KiB", "1.00 MiB", "123 B"} {
+		if !strings.Contains(got, label) || strings.Contains(got, "u_123") {
+			t.Fatalf("bad table: %s", got)
+		}
+	}
+}
+
+func TestFailoverStatusInTableAndInventory(t *testing.T) {
+	t.Setenv("TEST_ROOT", t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(paths.FailoverStatus()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	st := object{"nodes": []any{object{"type": "vless-relay", "name": "A", "port": 10000, "tag": "v1", "outbound_type": "landing", "landing_id": "a", "backup_landing_id": "b"}}}
+	now := time.Now().Unix()
+	for _, tc := range []struct {
+		at          int64
+		extra, want string
+	}{
+		{now, "", "当前选中备"},
+		{now - 45, "", "当前选中备"},
+		{now + 2, "", "当前选中备"},
+		{now, `,"all_down":true`, "主备均不可用"},
+		{now - 90, "", "探测已过期"},
+	} {
+		raw := fmt.Sprintf(`{"checked_at":%d,"groups":[{"tag":"failover-v1","primary":"out-a","backup":"out-b","selected":"out-b"%s}]}`, tc.at, tc.extra)
+		if err := os.WriteFile(paths.FailoverStatus(), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ibs, err := inventory.Inbounds(st)
+		if err != nil || len(ibs) != 1 || !strings.Contains(ibs[0].Failover, tc.want) || !strings.Contains(FormatNodesTable(st), tc.want) {
+			t.Fatalf("status: %+v %v", ibs, err)
+		}
+	}
+}
+
+func TestNodeEditNames(t *testing.T) {
+	ctx := context.Background()
+	ops, _ := newTestStateOps(t)
+	if _, err := ops.Init(ctx, InitOptions{Defaults: true, ServerIP: "example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	land, err := ops.LandingAdd(ctx, []byte(`{"type":"socks","server":"198.51.100.2","port":1080}`), "Exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lid := str(land, "id")
+	if _, err := ops.NodeAddBatch(ctx, []NodeAddOptions{
+		{Type: "vless", Port: 20001}, {Type: "vless", Port: 20002, Landing: lid},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"vless-relay", "bad\nname", strings.Repeat("长", 161)} {
+		if ops.NodeEdit(ctx, NodeEditOptions{Index: 1, Name: name}) == nil {
+			t.Fatalf("accepted name %q", name)
+		}
+	}
+	for _, tc := range []struct {
+		edit NodeEditOptions
+		want string
+	}{
+		{NodeEditOptions{Index: 1, Landing: lid}, "vless-relay-2"},
+		{NodeEditOptions{Index: 1, Outbound: "direct"}, "vless"},
+		{NodeEditOptions{Index: 1, Name: "vless-3"}, "vless-3"},
+		{NodeEditOptions{Index: 1, Landing: lid}, "vless-3"},
+		{NodeEditOptions{Index: 1, Name: "日本游戏专线", Outbound: "direct"}, "日本游戏专线"},
+	} {
+		if err := ops.NodeEdit(ctx, tc.edit); err != nil {
+			t.Fatal(err)
+		}
+		st, err := ops.read()
+		if err != nil || records(st, "nodes")[0]["name"] != tc.want {
+			t.Fatalf("expected name %s, err=%v", tc.want, err)
+		}
 	}
 }
 

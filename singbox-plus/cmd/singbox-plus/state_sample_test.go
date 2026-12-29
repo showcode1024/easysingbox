@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/config"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
 )
 
@@ -57,5 +58,39 @@ func TestStateManagerSamplesViaAgentSocket(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("missing sample command")
+	}
+}
+
+func TestSetIPNotifiesRunningAgentAfterCommit(t *testing.T) {
+	t.Setenv("TEST_ROOT", t.TempDir())
+	if _, err := (config.StateOps{}).Init(context.Background(), config.InitOptions{Defaults: true, ServerIP: "old.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: paths.AgentSocket(), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	// No reader or reply while the command runs. Failed edits must not enqueue a sync.
+	if runState([]string{"node-edit", "--index", "1", "--port", "0"}) == 0 ||
+		runState([]string{"set-ip", "--ip", "invalid host"}) == 0 ||
+		runState([]string{"set-ip", "--ip", "new.example.org"}) != 0 {
+		t.Fatal("unexpected state exit code")
+	}
+	_ = ln.SetDeadline(time.Now().Add(time.Second))
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var req struct{ Cmd string }
+	if err := json.NewDecoder(c).Decode(&req); err != nil || req.Cmd != "sync-once" {
+		t.Fatalf("socket request %+v, err=%v", req, err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if runState([]string{"set-ip", "--ip", "offline.example.org"}) != 0 {
+		t.Fatal("missing agent blocked edit")
 	}
 }

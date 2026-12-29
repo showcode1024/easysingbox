@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/showcode1024/singbox-auto/singbox-plus/internal/agent"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/config"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/fsutil"
 	"github.com/showcode1024/singbox-auto/singbox-plus/internal/paths"
@@ -49,6 +50,12 @@ func runState(args []string) int {
 	ctx := context.Background()
 	ops := func() config.StateOps {
 		return config.StateOps{StatePath: *statePath, NewMgr: stateManager}
+	}
+	// StateOps has released the configuration lock when these calls return.
+	notify := func() {
+		if *statePath == paths.StateFile() {
+			agent.NotifySync(ctx, paths.AgentSocket())
+		}
 	}
 	printJSON := func(v any) int {
 		b, err := json.Marshal(v)
@@ -164,6 +171,7 @@ func runState(args []string) int {
 		if _, err := ops().NodeAddBatch(ctx, batch); err != nil {
 			return fail(err)
 		}
+		notify()
 		return 0
 	case "node-add":
 		var o config.NodeAddOptions
@@ -180,9 +188,11 @@ func runState(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
+		notify()
 		return printJSON(node)
 	case "node-edit":
 		var o config.NodeEditOptions
+		fs.StringVar(&o.Name, "name", "", "new display name")
 		blockCN := fs.String("block-cn", "", "true|false")
 		fs.IntVar(&o.Index, "index", 0, "1-based node index")
 		fs.IntVar(&o.Port, "port", 0, "new port")
@@ -195,6 +205,15 @@ func runState(args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
+		portSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "port" {
+				portSet = true
+			}
+		})
+		if portSet && o.Port == 0 {
+			return fail(fmt.Errorf("新端口不能为 0"))
+		}
 		if *blockCN == "true" || *blockCN == "false" {
 			v := *blockCN == "true"
 			o.BlockCN = &v
@@ -204,6 +223,7 @@ func runState(args []string) int {
 		if err := ops().NodeEdit(ctx, o); err != nil {
 			return fail(err)
 		}
+		notify()
 		return 0
 	case "node-del":
 		rawIdx := fs.String("indices", "", "comma-separated 1-based indices")
@@ -217,6 +237,7 @@ func runState(args []string) int {
 		if err := ops().NodeDel(ctx, indices); err != nil {
 			return fail(err)
 		}
+		notify()
 		return 0
 	case "landing-add":
 		jsonStdin := fs.Bool("json-stdin", false, "read landing JSON from stdin")
@@ -373,6 +394,7 @@ func runState(args []string) int {
 		if err := ops().SetIP(ctx, *ip, *ipVer, *country, *flag, *loc); err != nil {
 			return fail(err)
 		}
+		notify()
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "unknown state subcommand: %s\n", sub)

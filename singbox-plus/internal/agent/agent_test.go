@@ -243,6 +243,9 @@ func TestSampleRestartDeltaInflightRetryAndAutoDetachOn401(t *testing.T) {
 				TZOffset: 480,
 				Users:    []model.ManagedUser{{ID: uid, Name: "alice", UUID: "550e8400-e29b-41d4-a716-446655440000", TUICPass: "password01", SS2022Pass: "TKNvIY1ASXkj1+pGGEDCJg==", SnellUserKey: "5e5f889d423e4eb4507717a5e0d4face"}},
 			})
+		case "proxy":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("gateway login required"))
 		case "401":
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"invalid","code":"auth_invalid"}`))
@@ -310,7 +313,17 @@ func TestSampleRestartDeltaInflightRetryAndAutoDetachOn401(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 401 triggers auto-detach returning to standalone.
+	// A 401 without the center's error code must preserve the binding.
+	mu.Lock()
+	mode = "proxy"
+	mu.Unlock()
+	if _, err := Execute(context.Background(), cfgPath, Command{Action: "sync-once"}, opts); err == nil || errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("proxy 401: %v", err)
+	}
+	if _, err := LoadConfig(cfgPath); err != nil {
+		t.Fatalf("proxy 401 removed binding: %v", err)
+	}
+	// The center's auth_invalid response triggers auto-detach.
 	mu.Lock()
 	mode = "401"
 	mu.Unlock()

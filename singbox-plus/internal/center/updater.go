@@ -41,6 +41,7 @@ var (
 type Updater struct {
 	ExePath     string
 	Repo        string
+	version     string
 	Dev         bool
 	apiBase     string
 	releaseBase string
@@ -53,11 +54,11 @@ type Updater struct {
 	cachedBytes []byte
 }
 
-func newUpdater(exePath, repo string, dev bool) *Updater {
+func newUpdater(exePath, repo, version string, dev bool) *Updater {
 	if repo == "" {
 		repo = DefaultUpdateRepo
 	}
-	u := &Updater{ExePath: exePath, Repo: repo, Dev: dev}
+	u := &Updater{ExePath: exePath, Repo: repo, version: version, Dev: dev}
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	tr := &http.Transport{
 		Proxy: nil,
@@ -70,7 +71,7 @@ func newUpdater(exePath, repo string, dev bool) *Updater {
 	}
 	u.httpClient = &http.Client{
 		Transport: tr,
-		Timeout:   60 * time.Second,
+		Timeout:   120 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
@@ -146,59 +147,69 @@ func (u *Updater) fetchLatestRelease(ctx context.Context) (version, tarURL, sums
 	if releaseBase == "" {
 		releaseBase = "https://github.com"
 	}
-	apiURL := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=30", apiBase, url.PathEscape(parts[0]), url.PathEscape(parts[1]))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
-	if err != nil {
-		return "", "", "", "", err
-	}
-	req.Header.Set("User-Agent", "center-panel/"+Version)
-	resp, err := u.httpClient.Do(req)
-	if err != nil {
-		return "", "", "", "", apiErr(502, "连接更新源失败")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return "", "", "", "", apiErr(502, fmt.Sprintf("获取远端版本失败 (HTTP %d)", resp.StatusCode))
-	}
-	var releases []struct {
-		TagName    string `json:"tag_name"`
-		Draft      bool   `json:"draft"`
-		Prerelease bool   `json:"prerelease"`
-		Assets     []struct {
-			Name string `json:"name"`
-		} `json:"assets"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&releases); err != nil {
-		return "", "", "", "", apiErr(502, "解析发布列表失败")
-	}
-	arch := runtime.GOARCH
-	for _, r := range releases {
-		if r.Draft || r.Prerelease {
-			continue
+	apiURL := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100", apiBase, url.PathEscape(parts[0]), url.PathEscape(parts[1]))
+	for page := 1; page <= 10; page++ {
+		releases, more, err := u.releasePage(ctx, fmt.Sprintf("%s&page=%d", apiURL, page))
+		if err != nil {
+			return "", "", "", "", err
 		}
-		m := releaseRe.FindStringSubmatch(r.TagName)
-		if len(m) != 2 {
-			continue
-		}
-		version = m[1]
-		tarName = fmt.Sprintf("center-panel-%s-linux-%s.tar.gz", version, arch)
-		if len(r.Assets) > 0 {
+		for _, r := range releases {
+			if r.Draft || r.Prerelease {
+				continue
+			}
+			m := releaseRe.FindStringSubmatch(r.TagName)
+			if len(m) != 2 {
+				continue
+			}
+			version = m[1]
+			tarName = fmt.Sprintf("center-panel-%s-linux-%s.tar.gz", version, runtime.GOARCH)
 			hasTar, hasSums := false, false
 			for _, a := range r.Assets {
-				if a.Name == tarName {
-					hasTar = true
-				} else if a.Name == "SHA256SUMS" {
-					hasSums = true
-				}
+				hasTar = hasTar || a.Name == tarName
+				hasSums = hasSums || a.Name == "SHA256SUMS"
 			}
 			if !hasTar || !hasSums {
 				continue
 			}
+			base := fmt.Sprintf("%s/%s/releases/download/%s", releaseBase, u.Repo, r.TagName)
+			return version, base + "/" + tarName, base + "/SHA256SUMS", tarName, nil
 		}
-		base := fmt.Sprintf("%s/%s/releases/download/%s", releaseBase, u.Repo, r.TagName)
-		return version, base + "/" + tarName, base + "/SHA256SUMS", tarName, nil
+		if !more {
+			break
+		}
 	}
 	return "", "", "", "", apiErr(404, "未找到可用的 center-panel 发布版本")
+}
+
+type releaseInfo struct {
+	TagName    string `json:"tag_name"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	Assets     []struct {
+		Name string `json:"name"`
+	} `json:"assets"`
+}
+
+func (u *Updater) releasePage(ctx context.Context, apiURL string) ([]releaseInfo, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("User-Agent", "center-panel/"+u.version)
+	resp, err := u.httpClient.Do(req)
+	if err != nil {
+		return nil, false, apiErr(502, "连接更新源失败")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, false, apiErr(502, fmt.Sprintf("获取远端版本失败 (HTTP %d)", resp.StatusCode))
+	}
+	var releases []releaseInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&releases); err != nil {
+		return nil, false, apiErr(502, "解析发布列表失败")
+	}
+	// Only use the pagination signal. Build subsequent URLs from the configured repo.
+	return releases, len(releases) > 0 && strings.Contains(resp.Header.Get("Link"), `rel="next"`), nil
 }
 
 func (u *Updater) download(ctx context.Context, target string, limit int64) ([]byte, error) {
@@ -206,7 +217,7 @@ func (u *Updater) download(ctx context.Context, target string, limit int64) ([]b
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "center-panel/"+Version)
+	req.Header.Set("User-Agent", "center-panel/"+u.version)
 	resp, err := u.httpClient.Do(req)
 	if err != nil {
 		return nil, apiErr(502, "下载更新文件失败")
@@ -241,9 +252,9 @@ func (u *Updater) Check(ctx context.Context) (map[string]any, error) {
 		return nil, apiErr(502, "SHA256SUMS 缺少 "+tarName+" 校验摘要")
 	}
 	u.cachedVer, u.cachedURL, u.cachedSHA = ver, tarURL, strings.ToLower(expect)
-	same := ver == Version
+	same := ver == u.version
 	return map[string]any{
-		"current_version": Version,
+		"current_version": u.version,
 		"remote_version":  ver,
 		"has_update":      !same,
 		"same_content":    same,
@@ -316,8 +327,8 @@ func (u *Updater) Apply(ctx context.Context, store *Store, actor, expectedSHA st
 	if err := os.Rename(tmpPath, u.ExePath); err != nil {
 		return nil, err
 	}
-	auditLog(store.DB, actor, "center.update", fmt.Sprintf("%s → %s（sha256:%s）", Version, u.cachedVer, actual[:12]))
-	return map[string]any{"ok": true, "old_version": Version, "new_version": u.cachedVer, "restarting": true, "backup": filepath.Base(bakPath)}, nil
+	auditLog(store.DB, actor, "center.update", fmt.Sprintf("%s → %s（sha256:%s）", u.version, u.cachedVer, actual[:12]))
+	return map[string]any{"ok": true, "old_version": u.version, "new_version": u.cachedVer, "restarting": true, "backup": filepath.Base(bakPath)}, nil
 }
 
 func lookupSHA256(sumsText, filename string) string {
