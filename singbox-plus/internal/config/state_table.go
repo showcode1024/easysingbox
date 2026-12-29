@@ -24,7 +24,9 @@ func FormatNodesTable(st object) string {
 	rows := make([][]string, 0, len(nodes))
 	for i, n := range nodes {
 		out := "直出"
-		if str(n, "outbound_type") == "landing" {
+		if protocol(n) == "forward" {
+			out = fmt.Sprintf("转发:%s:%d (%s)", str(n, "target"), targetPort(n), nodeNetwork(n))
+		} else if str(n, "outbound_type") == "landing" {
 			disp := str(pool[str(n, "landing_id")], "display")
 			if disp == "" {
 				disp = str(n, "landing_id")

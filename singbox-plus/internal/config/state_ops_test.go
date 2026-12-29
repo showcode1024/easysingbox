@@ -592,3 +592,151 @@ func TestNodeAddBatchUseDefaultPSK(t *testing.T) {
 		t.Fatalf("normal NodeAdd must generate unique random PSKs: psk1=%q psk2=%q preset=%q", str(snell1, "psk"), str(snell2, "psk"), presetPSK)
 	}
 }
+
+func TestForwardNodeCRUDRenderIsolationAndExport(t *testing.T) {
+	ctx := context.Background()
+	ops, svc := newTestStateOps(t)
+	if _, err := ops.Init(ctx, InitOptions{Defaults: true, ServerIP: "203.0.113.10", Country: "JP", Flag: "JP", Loc: "Tokyo"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject invalid forward options and reject forward options on proxy nodes.
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Target: "bad host", TargetPort: 443}); err == nil {
+		t.Fatal("accepted invalid forward target")
+	}
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Target: "198.51.100.1", TargetPort: 0}); err == nil {
+		t.Fatal("accepted zero forward target_port")
+	}
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Proto: "icmp", Target: "198.51.100.1", TargetPort: 443}); err == nil {
+		t.Fatal("accepted invalid forward proto")
+	}
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Target: "198.51.100.1", TargetPort: 443, BlockCN: true}); err == nil {
+		t.Fatal("accepted block_cn on forward node")
+	}
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "vless", Port: 20011, Target: "198.51.100.1", TargetPort: 443}); err == nil {
+		t.Fatal("accepted forward options on vless node")
+	}
+
+	// Default protocol is tcp+udp; tcp forward coexists with udp tuic on same port.
+	fwdBoth, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Target: "relay.example.org", TargetPort: 8443})
+	if err != nil {
+		t.Fatalf("NodeAdd forward default: %v", err)
+	}
+	if str(fwdBoth, "type") != "forward" || str(fwdBoth, "protocol") != "tcp+udp" || str(fwdBoth, "tag") != "forward-20010" || str(fwdBoth, "name") != "JPTokyo-forward" {
+		t.Fatalf("unexpected default forward node: %+v", fwdBoth)
+	}
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "tuic", Port: 20012}); err != nil {
+		t.Fatalf("NodeAdd tuic: %v", err)
+	}
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20012, Proto: "tcp", Target: "198.51.100.2", TargetPort: 443}); err != nil {
+		t.Fatalf("tcp forward should coexist with udp tuic: %v", err)
+	}
+	if err := ops.NodeEdit(ctx, NodeEditOptions{Index: 3, Proto: "tcp+udp"}); err == nil {
+		t.Fatal("switching tcp forward to tcp+udp must conflict with udp tuic")
+	}
+	if err := ops.NodeEdit(ctx, NodeEditOptions{Index: 3, Port: 20013, Proto: "udp", Target: "198.51.100.3", TargetPort: 5353, Name: "DNS转发"}); err != nil {
+		t.Fatalf("NodeEdit forward: %v", err)
+	}
+	if err := ops.NodeEdit(ctx, NodeEditOptions{Index: 3, SNI: "example.com"}); err == nil {
+		t.Fatal("forward node must reject SNI edit")
+	}
+	if err := ops.NodeEdit(ctx, NodeEditOptions{Index: 2, Target: "198.51.100.9"}); err == nil {
+		t.Fatal("non-forward node must reject target edit")
+	}
+	if err := ops.Validate(); err != nil {
+		t.Fatalf("Validate with forward nodes: %v", err)
+	}
+	if svc.starts < 3 {
+		t.Fatalf("expected restarts on forward add/edit, starts=%d", svc.starts)
+	}
+
+	// Add blocked domain and verify forward route rules precede sniff/block and survive empty users.
+	if _, err := ops.DomainAdd(ctx, "block", []string{"blocked.example"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ops.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := FormatNodesTable(st)
+	if !strings.Contains(table, "转发:relay.example.org:8443 (tcp+udp)") || !strings.Contains(table, "转发:198.51.100.3:5353 (udp)") {
+		t.Fatalf("unexpected node table:\n%s", table)
+	}
+
+	// inventory.Inbounds must exclude forward nodes (never synced to center or subscriptions).
+	ibs, err := inventory.Inbounds(st)
+	if err != nil {
+		t.Fatalf("inventory.Inbounds: %v", err)
+	}
+	if len(ibs) != 1 || ibs[0].Type != "tuic-direct" {
+		t.Fatalf("forward nodes leaked into center inventory: %+v", ibs)
+	}
+
+	// Export: excluded from Clash YAML and single-user info, shown in full info.
+	p := Layout(os.Getenv("TEST_ROOT"), ops.StatePath)
+	fullInfo, yamlBytes, err := Export(st, p, "")
+	if err != nil {
+		t.Fatalf("Export full: %v", err)
+	}
+	if strings.Contains(string(yamlBytes), "relay.example.org") || strings.Contains(string(yamlBytes), "DNS转发") {
+		t.Fatalf("forward node leaked into Clash YAML:\n%s", yamlBytes)
+	}
+	if !strings.Contains(string(fullInfo), "纯转发 (TCP+UDP)") || !strings.Contains(string(fullInfo), "relay.example.org:8443") {
+		t.Fatalf("full info missing forward summary:\n%s", fullInfo)
+	}
+	userInfo, userYAML, err := Export(st, p, "myself")
+	if err != nil {
+		t.Fatalf("Export user: %v", err)
+	}
+	if strings.Contains(string(userInfo), "relay.example.org") || strings.Contains(string(userYAML), "relay.example.org") {
+		t.Fatalf("forward node leaked into per-user export:\n%s\n%s", userInfo, userYAML)
+	}
+
+	// Render with zero enabled users must still emit forward direct inbounds and bypass sniff.
+	st["users"] = []any{}
+	rendered, err := Render(st, p)
+	if err != nil {
+		t.Fatalf("Render with empty users and forward nodes: %v", err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(rendered, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	inbounds := cfg["inbounds"].([]any)
+	if len(inbounds) != 2 {
+		t.Fatalf("expected 2 forward inbounds with 0 users, got %d: %s", len(inbounds), rendered)
+	}
+	ib0 := inbounds[0].(map[string]any)
+	if ib0["type"] != "direct" || ib0["override_address"] != "relay.example.org" || ib0["override_port"] != float64(8443) {
+		t.Fatalf("unexpected tcp+udp forward inbound: %+v", ib0)
+	}
+	if _, hasNet := ib0["network"]; hasNet {
+		t.Fatalf("tcp+udp forward inbound must omit network field: %+v", ib0)
+	}
+	ib1 := inbounds[1].(map[string]any)
+	if ib1["type"] != "direct" || ib1["network"] != "udp" || ib1["tag"] != "forward-20013" || ib1["override_port"] != float64(5353) {
+		t.Fatalf("unexpected udp forward inbound: %+v", ib1)
+	}
+	rules := cfg["route"].(map[string]any)["rules"].([]any)
+	first := rules[0].(map[string]any)
+	if first["action"] != "route" || first["outbound"] != "direct" {
+		t.Fatalf("expected forward route rule before sniff/block, got rules=%+v", rules)
+	}
+	exp := cfg["experimental"].(map[string]any)["v2ray_api"].(map[string]any)["stats"].(map[string]any)["inbounds"].([]any)
+	if len(exp) != 2 {
+		t.Fatalf("expected forward inbound tags in v2ray_api stats, got %+v", exp)
+	}
+
+	// Normalize fills missing protocol on forward nodes with tcp+udp.
+	legacy := object{"nodes": []any{object{"type": "forward", "tag": "forward-20020", "port": 20020, "target": "198.51.100.4", "target_port": 443}}}
+	if err := Normalize(legacy, false); err != nil {
+		t.Fatalf("Normalize forward: %v", err)
+	}
+	if records(legacy, "nodes")[0]["protocol"] != "tcp+udp" {
+		t.Fatalf("Normalize did not default forward protocol to tcp+udp: %+v", records(legacy, "nodes")[0])
+	}
+
+	if err := ops.NodeDel(ctx, []int{1, 3}); err != nil {
+		t.Fatalf("NodeDel forward: %v", err)
+	}
+}

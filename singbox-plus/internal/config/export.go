@@ -134,6 +134,13 @@ func Export(s object, p Paths, selected string) ([]byte, []byte, error) {
 	yaml.WriteString(header + "proxies:")
 	var names []string
 	for _, n := range nodes {
+		if protocol(n) == "forward" {
+			if selected == "" {
+				fmt.Fprintf(&info, "==============================\n节点: %s\n类型: 纯转发 (%s)\n监听端口: %d\n目标地址: %s:%d\n\n",
+					n["name"], strings.ToUpper(nodeNetwork(n)), port(n), n["target"], targetPort(n))
+			}
+			continue
+		}
 		for i, u := range users {
 			if selected != "" && u["name"] != selected {
 				continue

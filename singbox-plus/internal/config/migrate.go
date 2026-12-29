@@ -160,7 +160,7 @@ func Normalize(s object, defaults bool) error {
 			return fmt.Errorf("无效入口记录")
 		}
 		if n["protocol"] == nil {
-			n["protocol"] = map[string]string{"tuic": "udp", "vless": "tcp", "ss2022": "tcp+udp", "snell": "tcp"}[protocol(n)]
+			n["protocol"] = map[string]string{"tuic": "udp", "vless": "tcp", "ss2022": "tcp+udp", "snell": "tcp", "forward": "tcp+udp"}[protocol(n)]
 		}
 		if n["outbound_type"] == nil {
 			n["outbound_type"] = "direct"

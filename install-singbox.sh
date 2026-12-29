@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.7"
+VERSION="2026.12.29.8"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/singbox-auto}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-0.2.0}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.29.8}"
 
 MIN_NODE_PORT=10000
 VLESS_DIRECT_PORT=20001
@@ -1016,18 +1016,42 @@ resolve_landing_id() {
 add_node_wizard() {
   need_state
   step "添加节点"
-  local t_choice kind port out_choice landing_id="" backup_id="" psk="" block_cn=""
+  local t_choice kind proto="tcp" port out_choice landing_id="" backup_id="" psk="" block_cn="" p_choice="" target="" target_port=""
   local -a flags=()
   echo "1) VLESS Reality"
   echo "2) TUIC v5"
   echo "3) SS-2022"
   echo "4) Snell v6"
+  echo "5) 端口转发"
   echo "0) 取消"
   read_line "选择协议: " t_choice || return $?
   case "$t_choice" in
-    1) kind=vless ;; 2) kind=tuic ;; 3) kind=ss2022 ;; 4) kind=snell ;; 0|"") return "$CANCEL_RC" ;; *) return 1 ;;
+    1) kind=vless ;; 2) kind=tuic ;; 3) kind=ss2022 ;; 4) kind=snell ;; 5) kind=forward ;; 0|"") return "$CANCEL_RC" ;; *) return 1 ;;
   esac
-  local proto=tcp
+  if [ "$kind" = "forward" ]; then
+    ensure_singbox_plus || return 1
+    if ! singbox_plus_supports 'state node-add .*--target'; then
+      err "当前 singbox-plus 版本较旧，请先执行「更新面板」升级后再添加纯转发节点。"
+      return 1
+    fi
+    read_line "转发协议 1) TCP+UDP  2) TCP  3) UDP [1，0 取消]: " p_choice || return $?
+    case "${p_choice:-1}" in
+      1) proto=tcp+udp ;; 2) proto=tcp ;; 3) proto=udp ;; 0) return "$CANCEL_RC" ;; *) err "转发协议选项无效。"; return 1 ;;
+    esac
+    port="$(ask_free_port "$proto")" || return $?
+    read_line "目标地址（IP 或域名，0 取消）: " target || return $?
+    [ -n "$target" ] && [ "$target" != "0" ] || return "$CANCEL_RC"
+    read_line "目标端口（1-65535，0 取消）: " target_port || return $?
+    [ "$target_port" != "0" ] || return "$CANCEL_RC"
+    if ! [[ "$target_port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$target_port" -gt 65535 ]; then
+      err "目标端口必须为 1-65535。"
+      return 1
+    fi
+    flags=(--type forward --port "$port" --proto "$proto" --target "$target" --target-port "$target_port")
+    state_cli node-add "${flags[@]}" >/dev/null || return 1
+    ok "纯转发节点已添加并生效。"
+    return 0
+  fi
   [ "$kind" = "tuic" ] && proto=udp
   [ "$kind" = "ss2022" ] && proto=tcp+udp
   port="$(ask_free_port "$proto")" || return $?
@@ -1081,6 +1105,32 @@ modify_node_wizard() {
     return 1
   fi
   [ -z "$port" ] || flags+=(--port "$port")
+  if [ "$node_type" = "forward" ]; then
+    local f_target="" f_tport="" f_proto=""
+    read_line "新目标地址（留空不改）: " f_target || return $?
+    [ -z "$f_target" ] || flags+=(--target "$f_target")
+    read_line "新目标端口（1-65535，留空不改）: " f_tport || return $?
+    if [ -n "$f_tport" ]; then
+      if ! [[ "$f_tport" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$f_tport" -gt 65535 ]; then
+        err "目标端口必须为 1-65535。"
+        return 1
+      fi
+      flags+=(--target-port "$f_tport")
+    fi
+    read_line "新转发协议 tcp / udp / tcp+udp（留空不改）: " f_proto || return $?
+    case "$f_proto" in
+      ""|tcp|udp|tcp+udp) ;;
+      *) err "转发协议必须为 tcp、udp 或 tcp+udp。"; return 1 ;;
+    esac
+    [ -z "$f_proto" ] || flags+=(--proto "$f_proto")
+    if singbox_plus_supports 'state node-edit .*--name'; then
+      read_line "新节点名称（留空保留）: " name || return $?
+      [ -z "$name" ] || flags+=(--name "$name")
+    fi
+    state_cli node-edit "${flags[@]}" || return 1
+    ok "纯转发节点已修改并生效。"
+    return 0
+  fi
   if [[ "$node_type" == vless* || "$node_type" == tuic* ]]; then
     read_line "新 SNI（仅此节点，留空不改）: " sni || return $?
     [ -z "$sni" ] || flags+=(--sni "$sni")
@@ -1803,20 +1853,24 @@ print_listen_summary() {
   udp_bound="$(ss -H -lnu 2>/dev/null | awk '{s=$4; sub(/^.*:/,"",s); if(s~/^[0-9]+$/) print s}' | sort -u || true)"
 
   if [ -f "$STATE_FILE" ]; then
+    local forward_count=0
     active_users="$(jq -r '[.users[]? | select(.enabled != false)] | length' "$STATE_FILE" 2>/dev/null || echo 0)"
     node_count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
+    forward_count="$(jq -r '[.nodes[]? | select(.type == "forward")] | length' "$STATE_FILE" 2>/dev/null || echo 0)"
     [[ "$active_users" =~ ^[0-9]+$ ]] || active_users=0
     [[ "$node_count" =~ ^[0-9]+$ ]] || node_count=0
+    [[ "$forward_count" =~ ^[0-9]+$ ]] || forward_count=0
 
-    if [ "$active_users" -gt 0 ]; then
+    if [ "$active_users" -gt 0 ] || [ "$forward_count" -gt 0 ]; then
       while IFS= read -r p; do
         [ -n "$p" ] || continue
         if ! printf '%s\n' "$tcp_bound" | grep -Fxq "$p"; then
           tcp_missing="${tcp_missing:+${tcp_missing},}${p}"
         fi
-      done < <(jq -r '
+      done < <(jq -r --argjson has_users "$active_users" '
         .nodes[]?
-        | select((.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") then "tcp+udp" else "tcp" end)) as $pr | $pr == "tcp" or $pr == "tcp+udp")
+        | select(.type == "forward" or $has_users > 0)
+        | select((.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") or .type == "forward" then "tcp+udp" else "tcp" end)) as $pr | $pr == "tcp" or $pr == "tcp+udp")
         | .port' "$STATE_FILE" | sort -nu)
 
       while IFS= read -r p; do
@@ -1824,9 +1878,10 @@ print_listen_summary() {
         if ! printf '%s\n' "$udp_bound" | grep -Fxq "$p"; then
           udp_missing="${udp_missing:+${udp_missing},}${p}"
         fi
-      done < <(jq -r '
+      done < <(jq -r --argjson has_users "$active_users" '
         .nodes[]?
-        | select((.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") then "tcp+udp" else "tcp" end)) as $pr | $pr == "udp" or $pr == "tcp+udp")
+        | select(.type == "forward" or $has_users > 0)
+        | select((.protocol // (if .type | startswith("tuic") then "udp" elif .type | startswith("ss2022") or .type == "forward" then "tcp+udp" else "tcp" end)) as $pr | $pr == "udp" or $pr == "tcp+udp")
         | .port' "$STATE_FILE" | sort -nu)
     fi
   fi
@@ -1838,8 +1893,8 @@ print_listen_summary() {
   fi
 
   if [ -z "$issues" ]; then
-    if [ "$active_users" -eq 0 ] && [ "$node_count" -gt 0 ]; then
-      echo -e "监听端口: ${C_GREEN}● 正常${C_RESET}（当前无启用用户，入站监听已暂停）"
+    if [ "$active_users" -eq 0 ] && [ "$node_count" -gt "$forward_count" ]; then
+      echo -e "监听端口: ${C_GREEN}● 正常${C_RESET}（当前无启用用户，代理入站监听已暂停）"
     else
       echo -e "监听端口: ${C_GREEN}● 正常${C_RESET}"
     fi

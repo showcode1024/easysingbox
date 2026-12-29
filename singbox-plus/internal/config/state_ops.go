@@ -275,6 +275,21 @@ func (o StateOps) Validate() error {
 	}
 	for _, n := range records(st, "nodes") {
 		kind := schema.Protocol(str(n, "type"))
+		if kind == "forward" {
+			if _, err := schema.ParsePort(n["port"]); err != nil {
+				return fmt.Errorf("节点端口无效: %s", str(n, "name"))
+			}
+			if _, err := forwardNetwork(n); err != nil {
+				return fmt.Errorf("转发节点协议无效: %s", str(n, "name"))
+			}
+			if err := schema.ValidateHost(str(n, "target")); err != nil {
+				return fmt.Errorf("转发目标地址无效: %s", str(n, "name"))
+			}
+			if _, err := schema.ParsePort(n["target_port"]); err != nil {
+				return fmt.Errorf("转发目标端口无效: %s", str(n, "name"))
+			}
+			continue
+		}
 		if _, ok := schema.Protocols[kind]; !ok {
 			return fmt.Errorf("未知节点协议: %s", str(n, "type"))
 		}

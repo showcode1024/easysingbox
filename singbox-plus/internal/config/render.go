@@ -49,6 +49,32 @@ func port(m object) int {
 	}
 	return p
 }
+func targetPort(m object) int {
+	p, err := schema.ParsePort(m["target_port"])
+	if err != nil {
+		return 0
+	}
+	return p
+}
+func forwardNetwork(n object) (string, error) {
+	netProto := str(n, "protocol")
+	if netProto == "" {
+		return "tcp+udp", nil
+	}
+	if netProto != "tcp" && netProto != "udp" && netProto != "tcp+udp" {
+		return "", fmt.Errorf("转发协议必须为 tcp、udp 或 tcp+udp")
+	}
+	return netProto, nil
+}
+func nodeNetwork(n object) string {
+	if protocol(n) == "forward" {
+		if netProto, err := forwardNetwork(n); err == nil {
+			return netProto
+		}
+		return "tcp+udp"
+	}
+	return schema.Network(str(n, "type"))
+}
 func records(s object, key string) []object {
 	out := []object{}
 	if items, ok := s[key].([]object); ok {
@@ -74,6 +100,25 @@ func inbound(s, n object, users []object, p Paths) (object, error) {
 	kind := protocol(n)
 	in := object{"type": kind, "tag": n["tag"], "listen": "::", "listen_port": port(n)}
 	switch kind {
+	case "forward":
+		target := str(n, "target")
+		if err := schema.ValidateHost(target); err != nil {
+			return nil, fmt.Errorf("转发目标地址无效")
+		}
+		tp, err := schema.ParsePort(n["target_port"])
+		if err != nil {
+			return nil, fmt.Errorf("转发目标端口无效")
+		}
+		netProto, err := forwardNetwork(n)
+		if err != nil {
+			return nil, err
+		}
+		in["type"] = "direct"
+		in["override_address"] = target
+		in["override_port"] = tp
+		if netProto == "tcp" || netProto == "udp" {
+			in["network"] = netProto
+		}
 	case "ss2022":
 		if len(users) == 0 {
 			return nil, nil
@@ -232,7 +277,7 @@ func Render(s object, p Paths) ([]byte, error) {
 	inbounds, selectors := []object{}, []object{}
 	tags, cn := []string{}, []string{}
 	required := map[string]bool{}
-	relays := []object{}
+	forwardRules, relays := []object{}, []object{}
 	ports := map[string]bool{fmt.Sprintf("tcp:%d", paths.V2RayAPIPort): true}
 	seenTags := map[string]bool{}
 	for _, n := range records(s, "nodes") {
@@ -244,8 +289,18 @@ func Render(s object, p Paths) ([]byte, error) {
 			return nil, fmt.Errorf("入口标签重复或使用保留前缀: %s", tag)
 		}
 		seenTags[tag] = true
+		var netProto string
+		if kind == "forward" {
+			var err error
+			netProto, err = forwardNetwork(n)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			netProto = schema.Network(kind)
+		}
 		for _, net := range []string{"tcp", "udp"} {
-			if net == "tcp" && kind == "tuic" || net == "udp" && kind != "tuic" && kind != "ss2022" {
+			if (net == "tcp" && netProto == "udp") || (net == "udp" && netProto == "tcp") {
 				continue
 			}
 			key := fmt.Sprintf("%s:%d", net, port(n))
@@ -263,6 +318,10 @@ func Render(s object, p Paths) ([]byte, error) {
 		}
 		inbounds = append(inbounds, in)
 		tags = append(tags, tag)
+		if kind == "forward" {
+			forwardRules = append(forwardRules, object{"inbound": []string{tag}, "action": "route", "outbound": "direct"})
+			continue
+		}
 		if kind == "ss2022" && n["block_cn"] == true {
 			cn = append(cn, tag)
 		}
@@ -318,15 +377,15 @@ func Render(s object, p Paths) ([]byte, error) {
 		}
 		exp["clash_api"] = object{"external_controller": paths.FailoverAPIAddr, "secret": s["failover_secret"]}
 	}
-	route, err := routes(s, p, cn, relays, exp)
+	route, err := routes(s, p, cn, forwardRules, relays, exp)
 	if err != nil {
 		return nil, err
 	}
 	return json.MarshalIndent(object{"log": object{"level": "info", "timestamp": true}, "experimental": exp, "inbounds": inbounds, "outbounds": outs, "route": route}, "", "  ")
 }
 
-func routes(s object, p Paths, cn []string, relays []object, exp object) (object, error) {
-	rules, sets := []object{}, []object{}
+func routes(s object, p Paths, cn []string, forwardRules, relays []object, exp object) (object, error) {
+	rules, sets := append([]object{}, forwardRules...), []object{}
 	grouped := map[string][]string{}
 	seenSets := map[string]bool{}
 	for _, rs := range records(s, "routing_rule_sets") {

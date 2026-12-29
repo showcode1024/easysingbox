@@ -32,7 +32,7 @@ func checkPortInState(st object, p int, proto, ignoreTag string) error {
 		if ignoreTag != "" && str(n, "tag") == ignoreTag {
 			continue
 		}
-		if port(n) == p && protoOverlap(proto, schema.Network(str(n, "type"))) {
+		if port(n) == p && protoOverlap(proto, nodeNetwork(n)) {
 			return fmt.Errorf("端口 %d (%s) 与节点 %s 冲突", p, proto, str(n, "name"))
 		}
 	}
@@ -80,6 +80,9 @@ func (o StateOps) NextPort(start int, proto string) (int, error) {
 type NodeAddOptions struct {
 	Type          string
 	Port          int
+	Proto         string // forward only: tcp|udp|tcp+udp (defaults to tcp+udp)
+	Target        string // forward only: destination IP or hostname
+	TargetPort    int    // forward only: destination port (1..65535)
 	Landing       string
 	Backup        string
 	PSK           string
@@ -126,7 +129,7 @@ func findLanding(st object, id string) object {
 	return nil
 }
 
-var generatedNodeTag = regexp.MustCompile(`^(vless|tuic|ss2022|snell)-(direct|relay)-[0-9]+(-[0-9a-f]{6})?$`)
+var generatedNodeTag = regexp.MustCompile(`^(?:(vless|tuic|ss2022|snell)-(direct|relay)|forward)-[0-9]+(-[0-9a-f]{6})?$`)
 
 func nodeTag(st object, nodeType string, port int, ignore string) string {
 	base := fmt.Sprintf("%s-%d", nodeType, port)
@@ -180,6 +183,44 @@ func (o StateOps) NodeAddBatch(ctx context.Context, opts []NodeAddOptions) ([]ob
 }
 
 func appendNode(st object, opts NodeAddOptions) (object, error) {
+	if opts.Type == "forward" {
+		if opts.Landing != "" || opts.Backup != "" || opts.PSK != "" || opts.BlockCN {
+			return nil, fmt.Errorf("纯转发节点不支持落地、PSK 或禁 CN 选项")
+		}
+		netProto := opts.Proto
+		if netProto == "" {
+			netProto = "tcp+udp"
+		}
+		if netProto != "tcp" && netProto != "udp" && netProto != "tcp+udp" {
+			return nil, fmt.Errorf("转发协议必须为 tcp、udp 或 tcp+udp")
+		}
+		target := strings.TrimSpace(opts.Target)
+		if err := schema.ValidateHost(target); err != nil {
+			return nil, fmt.Errorf("转发目标地址无效: %w", err)
+		}
+		if opts.TargetPort < 1 || opts.TargetPort > 65535 {
+			return nil, fmt.Errorf("转发目标端口必须为 1..65535")
+		}
+		if err := checkPortInState(st, opts.Port, netProto, ""); err != nil {
+			return nil, err
+		}
+		node := object{
+			"type":          "forward",
+			"protocol":      netProto,
+			"name":          makeNodeName(st, "forward", "direct"),
+			"tag":           nodeTag(st, "forward", opts.Port, ""),
+			"port":          opts.Port,
+			"outbound_type": "direct",
+			"target":        target,
+			"target_port":   opts.TargetPort,
+		}
+		nodes, _ := st["nodes"].([]any)
+		st["nodes"] = append(nodes, node)
+		return node, nil
+	}
+	if opts.Proto != "" || opts.Target != "" || opts.TargetPort != 0 {
+		return nil, fmt.Errorf("仅纯转发节点支持转发协议与目标地址参数")
+	}
 	spec, ok := schema.Protocols[opts.Type]
 	if !ok {
 		return nil, fmt.Errorf("不支持的协议类型: %s", opts.Type)
@@ -247,16 +288,19 @@ func appendNode(st object, opts NodeAddOptions) (object, error) {
 
 // NodeEditOptions defines optional mutations on an existing 1-based node index.
 type NodeEditOptions struct {
-	Index     int
-	Name      string
-	Port      int
-	SNI       string
-	PSK       string
-	SS2022Key string
-	Outbound  string
-	Landing   string
-	Backup    string // "none" clears backup landing
-	BlockCN   *bool
+	Index      int
+	Name       string
+	Port       int
+	Proto      string // forward only: tcp|udp|tcp+udp
+	Target     string // forward only: destination IP or hostname
+	TargetPort int    // forward only: destination port (1..65535)
+	SNI        string
+	PSK        string
+	SS2022Key  string
+	Outbound   string
+	Landing    string
+	Backup     string // "none" clears backup landing
+	BlockCN    *bool
 }
 
 // NodeEdit modifies an existing node by 1-based index and applies config.
@@ -280,7 +324,6 @@ func (o StateOps) NodeEdit(ctx context.Context, opts NodeEditOptions) error {
 	node := nodes[opts.Index-1]
 	oldType, oldPort := str(node, "type"), port(node)
 	kind := schema.Protocol(oldType)
-	spec := schema.Protocols[kind]
 	if opts.Name != "" {
 		name := strings.TrimSpace(opts.Name)
 		if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 160 || strings.IndexFunc(opts.Name, unicode.IsControl) >= 0 {
@@ -293,6 +336,51 @@ func (o StateOps) NodeEdit(ctx context.Context, opts NodeEditOptions) error {
 		}
 		node["name"], node["custom_name"] = name, true
 	}
+	if kind == "forward" {
+		if opts.SNI != "" || opts.PSK != "" || opts.SS2022Key != "" || opts.BlockCN != nil || opts.Outbound != "" || opts.Landing != "" || opts.Backup != "" {
+			return fmt.Errorf("纯转发节点不支持 SNI、密钥、落地或禁 CN 选项")
+		}
+		netProto := nodeNetwork(node)
+		if opts.Proto != "" {
+			if opts.Proto != "tcp" && opts.Proto != "udp" && opts.Proto != "tcp+udp" {
+				return fmt.Errorf("转发协议必须为 tcp、udp 或 tcp+udp")
+			}
+			netProto = opts.Proto
+		}
+		if opts.Target != "" {
+			target := strings.TrimSpace(opts.Target)
+			if err := schema.ValidateHost(target); err != nil {
+				return fmt.Errorf("转发目标地址无效: %w", err)
+			}
+			node["target"] = target
+		}
+		if opts.TargetPort != 0 {
+			if opts.TargetPort < 1 || opts.TargetPort > 65535 {
+				return fmt.Errorf("转发目标端口必须为 1..65535")
+			}
+			node["target_port"] = opts.TargetPort
+		}
+		if opts.Port != 0 || opts.Proto != "" {
+			checkPort := oldPort
+			if opts.Port != 0 {
+				checkPort = opts.Port
+			}
+			if err := checkPortInState(st, checkPort, netProto, str(node, "tag")); err != nil {
+				return err
+			}
+			node["port"] = checkPort
+			node["protocol"] = netProto
+		}
+		tag := str(node, "tag")
+		if port(node) != oldPort && generatedNodeTag.MatchString(tag) {
+			node["tag"] = nodeTag(st, "forward", port(node), tag)
+		}
+		return o.commit(ctx, st, true)
+	}
+	if opts.Proto != "" || opts.Target != "" || opts.TargetPort != 0 {
+		return fmt.Errorf("仅纯转发节点支持转发协议与目标地址参数")
+	}
+	spec := schema.Protocols[kind]
 	if opts.Port != 0 {
 		if err := checkPortInState(st, opts.Port, spec.Network, str(node, "tag")); err != nil {
 			return err

@@ -176,8 +176,11 @@ func runState(args []string) int {
 		return 0
 	case "node-add":
 		var o config.NodeAddOptions
-		fs.StringVar(&o.Type, "type", "", "vless|tuic|ss2022|snell")
+		fs.StringVar(&o.Type, "type", "", "vless|tuic|ss2022|snell|forward")
 		fs.IntVar(&o.Port, "port", 0, "listen port")
+		fs.StringVar(&o.Proto, "proto", "", "forward protocol: tcp|udp|tcp+udp")
+		fs.StringVar(&o.Target, "target", "", "forward destination IP or host")
+		fs.IntVar(&o.TargetPort, "target-port", 0, "forward destination port")
 		fs.StringVar(&o.Landing, "landing", "", "primary landing id")
 		fs.StringVar(&o.Backup, "backup", "", "backup landing id")
 		fs.StringVar(&o.PSK, "psk", "", "snell PSK")
@@ -189,7 +192,9 @@ func runState(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		notify()
+		if o.Type != "forward" {
+			notify()
+		}
 		return printJSON(node)
 	case "node-edit":
 		var o config.NodeEditOptions
@@ -197,6 +202,9 @@ func runState(args []string) int {
 		blockCN := fs.String("block-cn", "", "true|false")
 		fs.IntVar(&o.Index, "index", 0, "1-based node index")
 		fs.IntVar(&o.Port, "port", 0, "new port")
+		fs.StringVar(&o.Proto, "proto", "", "forward protocol: tcp|udp|tcp+udp")
+		fs.StringVar(&o.Target, "target", "", "forward destination IP or host")
+		fs.IntVar(&o.TargetPort, "target-port", 0, "forward destination port")
 		fs.StringVar(&o.SNI, "sni", "", "new SNI")
 		fs.StringVar(&o.PSK, "psk", "", "new snell PSK")
 		fs.StringVar(&o.SS2022Key, "ss2022-key", "", "new SS-2022 server key")
@@ -206,14 +214,20 @@ func runState(args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		portSet := false
+		portSet, targetPortSet := false, false
 		fs.Visit(func(f *flag.Flag) {
 			if f.Name == "port" {
 				portSet = true
 			}
+			if f.Name == "target-port" {
+				targetPortSet = true
+			}
 		})
 		if portSet && o.Port == 0 {
 			return fail(fmt.Errorf("新端口不能为 0"))
+		}
+		if targetPortSet && o.TargetPort == 0 {
+			return fail(fmt.Errorf("新目标端口不能为 0"))
 		}
 		if *blockCN == "true" || *blockCN == "false" {
 			v := *blockCN == "true"

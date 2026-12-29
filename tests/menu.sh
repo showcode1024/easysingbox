@@ -101,6 +101,21 @@ trap 'rm -rf -- "$root"' EXIT
   test "$(show_traffic_stats)" = "stats --table --state $STATE_FILE"
   modify_node_wizard <<< $'1\n\n\ndirect\n日本专线'
   grep -q -- '--name 日本专线' "$root/action"
+  # Forward node menu: add (default tcp+udp / explicit tcp / cancel) and edit.
+  features='state node-add --type forward --port P --target HOST --target-port TP [--proto tcp+udp]  state node-edit --index N [--name NAME]'
+  rm -f "$root/action"
+  add_node_wizard <<< $'5\n\n\n198.51.100.8\n443'
+  grep -Fxq 'node-add --type forward --port 10000 --proto tcp+udp --target 198.51.100.8 --target-port 443' "$root/action"
+  add_node_wizard <<< $'5\n2\n\nrelay.example.org\n8443'
+  grep -Fxq 'node-add --type forward --port 10000 --proto tcp --target relay.example.org --target-port 8443' "$root/action"
+  rm -f "$root/action"
+  rc=0
+  add_node_wizard <<< $'5\n0' || rc=$?
+  test "$rc" = "$CANCEL_RC"
+  test ! -f "$root/action"
+  echo '{"nodes":[{"type":"forward","protocol":"tcp+udp","port":10000,"target":"198.51.100.8","target_port":443}]}' > "$STATE_FILE"
+  modify_node_wizard <<< $'1\n20000\n198.51.100.9\n9443\nudp\n中转入口'
+  grep -Fxq 'node-edit --index 1 --port 20000 --target 198.51.100.9 --target-port 9443 --proto udp --name 中转入口' "$root/action"
 )
 
 (
