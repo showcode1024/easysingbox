@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.31.6"
+VERSION="2026.12.31.7"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.6}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.7}"
 
 MIN_NODE_PORT=10000
 DEFAULT_NODE_PORT=41454
@@ -1111,7 +1111,7 @@ add_node_wizard() {
       landing_id="$(create_landing_inline)" || return $?
     else
       state_cli list-landings
-      read_line "输入主落地序号或 ID（直接粘贴链接 / 留空或 new 新建，0 取消）: " landing_id || return $?
+      read_line "输入主落地序号（直接粘贴链接 / 留空或 new 新建，0 取消）: " landing_id || return $?
       [ "$landing_id" != "0" ] || return "$CANCEL_RC"
       landing_id="$(resolve_landing_id "${landing_id:-new}")" || return $?
     fi
@@ -1119,7 +1119,7 @@ add_node_wizard() {
     if [ "$(landing_count)" -le 1 ]; then
       read_line "添加备用落地？粘贴分享链接或输入 new 新建（回车跳过）: " backup_id || return $?
     else
-      read_line "备用落地序号或 ID（直接粘贴链接 / new 新建，回车跳过）: " backup_id || return $?
+      read_line "备用落地序号（直接粘贴链接 / new 新建，回车跳过）: " backup_id || return $?
     fi
     backup_id="$(resolve_landing_id "$backup_id")" || return $?
     [ -z "$backup_id" ] || flags+=(--backup "$backup_id")
@@ -1274,7 +1274,7 @@ modify_node_wizard() {
               flags+=(--landing "$lid")
             else
               state_cli list-landings
-              read_line "主落地序号或 ID（直接粘贴链接 / new 新建，留空不改，0 取消）: " lid || return "$CANCEL_RC"
+              read_line "主落地序号（直接粘贴链接 / new 新建，留空不改，0 取消）: " lid || return "$CANCEL_RC"
               [ "$lid" != "0" ] || continue
               if [ -n "$lid" ]; then
                 lid="$(resolve_landing_id "$lid")" || continue
@@ -1287,7 +1287,7 @@ modify_node_wizard() {
             if [ "$(landing_count)" -le 1 ]; then
               read_line "备落地（直接粘贴链接 / new 新建，none 清除，留空不改，0 取消）: " bak || return "$CANCEL_RC"
             else
-              read_line "备落地序号或 ID（直接粘贴链接 / new 新建，none 清除，留空不改，0 取消）: " bak || return "$CANCEL_RC"
+              read_line "备落地序号（直接粘贴链接 / new 新建，none 清除，留空不改，0 取消）: " bak || return "$CANCEL_RC"
             fi
             [ "$bak" != "0" ] || continue
             if [ -n "$bak" ]; then

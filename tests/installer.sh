@@ -193,7 +193,7 @@ FAKE
   [[ "$out" == *"当前 sing-box 版本：v1.14.3.1，最新版本：v1.14.4"* && "$out" != *"当前已是最新版本"* ]]
 
   # update_panel_wizard: identical script still prompts y when singbox-plus has a newer release
-  printf '#!/bin/bash\nVERSION="2026.12.31.6"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
+  printf '#!/bin/bash\nVERSION="2026.12.31.7"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
   unset SCRIPT_URL SINGBOX_PLUS_VERSION
   curl(){
     local output=""

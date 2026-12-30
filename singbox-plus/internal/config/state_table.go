@@ -61,9 +61,13 @@ func FormatLandingsTable(st object) string {
 		if len(refs) > 0 {
 			refText = strings.Join(refs, ",")
 		}
-		rows = append(rows, []string{strconv.Itoa(i + 1), str(l, "id"), str(l, "type"), str(l, "display"), fmt.Sprintf("%s:%d", str(l, "server"), port(l)), refText})
+		disp := str(l, "display")
+		if disp == "" {
+			disp = fmt.Sprintf("%s:%d", str(l, "server"), port(l))
+		}
+		rows = append(rows, []string{strconv.Itoa(i + 1), disp, str(l, "type"), fmt.Sprintf("%s:%d", str(l, "server"), port(l)), refText})
 	}
-	return renderTable([]string{"序号", "ID", "协议", "名称", "地址", "引用节点"}, rows)
+	return renderTable([]string{"序号", "名称", "协议", "地址", "引用节点"}, rows)
 }
 
 // FormatUsersTable formats state users as an aligned table.

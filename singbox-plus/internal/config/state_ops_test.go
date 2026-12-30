@@ -1074,3 +1074,23 @@ func TestForwardNodeCRUDRenderIsolationAndExport(t *testing.T) {
 		t.Fatalf("NodeDel forward: %v", err)
 	}
 }
+
+func TestFormatLandingsTableHidesID(t *testing.T) {
+	st := object{
+		"landings": []any{
+			object{"id": "landing_198_51_100_2_1080", "type": "socks", "display": "JP Exit", "server": "198.51.100.2", "port": 1080},
+		},
+		"nodes": []any{
+			object{"name": "vless-relay", "outbound_type": "landing", "landing_id": "landing_198_51_100_2_1080"},
+		},
+	}
+	table := FormatLandingsTable(st)
+	if strings.Contains(table, "landing_198_51_100_2_1080") || strings.Contains(table, "ID") {
+		t.Fatalf("FormatLandingsTable must hide internal landing id:\n%s", table)
+	}
+	for _, want := range []string{"序号", "名称", "协议", "地址", "引用节点", "JP Exit", "socks", "198.51.100.2:1080", "vless-relay"} {
+		if !strings.Contains(table, want) {
+			t.Fatalf("FormatLandingsTable missing %q:\n%s", want, table)
+		}
+	}
+}
