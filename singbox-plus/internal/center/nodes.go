@@ -271,6 +271,9 @@ func cleanInbounds(raw []model.InboundInfo) ([]model.InboundInfo, error) {
 		if strings.ContainsAny(ib.Server, " \t\r\n/?#@\\") || strings.ContainsAny(ib.SNI, " \t\r\n/?#@\\") {
 			return nil, apiErr(400, "入口地址或 SNI 含非法字符")
 		}
+		if proto == "tuic" && ib.TUICPass != "" && !schema.ValidateUserCred("tuic", ib.TUICPass) {
+			return nil, apiErr(400, "TUIC 密码无效")
+		}
 		if proto == "ss2022" && ib.Method != "" && ib.Method != paths.SS2022Method {
 			return nil, apiErr(400, "不支持的 SS-2022 加密方式")
 		}

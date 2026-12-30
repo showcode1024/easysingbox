@@ -99,6 +99,9 @@ func Build(ib model.InboundInfo, u model.InventoryUser, name, fragment string) (
 		proxy["reality-opts"] = map[string]any{"public-key": ib.PublicKey, "short-id": ib.ShortID}
 		uri = fmt.Sprintf("vless://%s@%s?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp&headerType=none", encode(uid), host, encode(ib.SNI), encode(ib.PublicKey), encode(ib.ShortID))
 	case "tuic":
+		if ib.TUICPass != "" {
+			pass = ib.TUICPass
+		}
 		proxy["uuid"] = uid
 		proxy["password"] = pass
 		proxy["alpn"] = []string{"h3"}

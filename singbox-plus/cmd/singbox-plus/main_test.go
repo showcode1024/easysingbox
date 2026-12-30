@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"path/filepath"
+	"regexp"
 	"testing"
 )
 
@@ -49,5 +51,20 @@ func TestRunSubcommands(t *testing.T) {
 	}
 	if code := run([]string{"state", "node-add-batch", "--defaults", "badspec"}); code != 1 {
 		t.Fatalf("state node-add-batch --defaults badspec exit = %d, want 1 (flag accepted)", code)
+	}
+	var help bytes.Buffer
+	printUsage(&help)
+	for _, pat := range []string{
+		`state node-add .*--target`,
+		`state node-add .*--random-key`,
+		`state node-add .*--private-key`,
+		`state node-add .*--short-id`,
+		`state node-add .*--sni`,
+		`state node-add .*--ss2022-key`,
+		`state node-add .*--block-cn=true\|false`,
+	} {
+		if !regexp.MustCompile(pat).Match(help.Bytes()) {
+			t.Fatalf("--help missing capability pattern %q:\n%s", pat, help.String())
+		}
 	}
 }

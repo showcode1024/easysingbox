@@ -41,11 +41,12 @@ func nonempty(v string) string {
 func link(s, n, u object, name string) (object, string) {
 	ib := model.InboundInfo{
 		Type: protocol(n), Server: str(s, "server_ip"), Port: port(n),
-		SNI: schema.NodeSNI(s, n), PublicKey: str(s, "public_key"), ShortID: str(s, "short_id"),
+		SNI: schema.NodeSNI(s, n), PublicKey: schema.NodeRealityPublicKey(s, n), ShortID: schema.NodeRealityShortID(s, n),
 		ServerKey: schema.NodeServerKey(s, n), PSK: str(n, "psk"),
 	}
 	if ib.Type == "tuic" {
 		ib.SkipCertVerify = true
+		ib.TUICPass = str(n, "tuic_pass")
 	}
 	if ib.PSK == "" {
 		ib.PSK = str(s, "snell_psk")
@@ -86,8 +87,11 @@ func nodeInfo(w *bytes.Buffer, s, n, u, l object, uri string) {
 		fmt.Fprintf(w, "Snell 版本: v6 (mode: default)\nSnell PSK: %s\nSnell UserKey: %s\n", get(n, "psk", s["snell_psk"]), u["snell_userkey"])
 	default:
 		fmt.Fprintf(w, "UUID: %s\n", u["uuid"])
+		if kind == "vless" && (str(n, "public_key") != "" || str(n, "short_id") != "") {
+			fmt.Fprintf(w, "REALITY PublicKey: %s\nShortID: %s\n", schema.NodeRealityPublicKey(s, n), schema.NodeRealityShortID(s, n))
+		}
 		if kind == "tuic" {
-			fmt.Fprintf(w, "TUIC Password: %s\n", u["tuic_pass"])
+			fmt.Fprintf(w, "TUIC Password: %s\n", schema.NodeTUICPass(n, str(u, "tuic_pass")))
 		}
 	}
 	fmt.Fprintln(w, uri)

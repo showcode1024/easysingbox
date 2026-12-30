@@ -65,6 +65,39 @@ func NodeServerKey(state, node map[string]any) string {
 	return key
 }
 
+// NodeRealityPrivateKey, NodeRealityPublicKey, and NodeRealityShortID keep legacy nodes on the global Reality keys.
+func NodeRealityPrivateKey(state, node map[string]any) string {
+	if key, _ := node["private_key"].(string); key != "" {
+		return key
+	}
+	key, _ := state["private_key"].(string)
+	return key
+}
+
+func NodeRealityPublicKey(state, node map[string]any) string {
+	if key, _ := node["public_key"].(string); key != "" {
+		return key
+	}
+	key, _ := state["public_key"].(string)
+	return key
+}
+
+func NodeRealityShortID(state, node map[string]any) string {
+	if sid, _ := node["short_id"].(string); sid != "" {
+		return sid
+	}
+	sid, _ := state["short_id"].(string)
+	return sid
+}
+
+// NodeTUICPass returns a per-node TUIC password override if set, otherwise the user's password.
+func NodeTUICPass(node map[string]any, userPass string) string {
+	if pass, _ := node["tuic_pass"].(string); pass != "" {
+		return pass
+	}
+	return userPass
+}
+
 // ValidateUserCred validates a user credential value for the given protocol name.
 func ValidateUserCred(proto, val string) bool {
 	switch proto {

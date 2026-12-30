@@ -5,15 +5,16 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.29.9"
+VERSION="2026.12.31.1"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.29.9}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.1}"
 
 MIN_NODE_PORT=10000
+DEFAULT_NODE_PORT=41454
 VLESS_DIRECT_PORT=20001
 TUIC_DIRECT_PORT=20002
 SS2022_DIRECT_PORT=20003
@@ -65,6 +66,13 @@ FAILOVER_SYSTEMD_FILE="${TEST_ROOT}/etc/systemd/system/singbox-failover.service"
 FAILOVER_OPENRC_FILE="${TEST_ROOT}/etc/init.d/singbox-failover"
 FAILOVER_PID_FILE="${TEST_ROOT}/run/singbox-failover.pid"
 FAILOVER_STATUS_FILE="${TEST_ROOT}/var/lib/singbox-failover/status.json"
+SYSCTL_PROC_ROOT="${TEST_ROOT}/proc/sys"
+SYSCTL_CONF_DIR="${TEST_ROOT}/etc/sysctl.d"
+SYSCTL_CONF_FILE="${SYSCTL_CONF_DIR}/99-z-singbox-bbr.conf"
+SYSCTL_MAIN_FILE="${TEST_ROOT}/etc/sysctl.conf"
+BBR_BACKUP_FILE="${CONFIG_DIR}/bbr-backup.conf"
+MODULES_LOAD_DIR="${TEST_ROOT}/etc/modules-load.d"
+MODULES_LOAD_FILE="${MODULES_LOAD_DIR}/singbox-bbr.conf"
 
 CANCEL_RC=3
 EXIT_PANEL_RC=99
@@ -860,6 +868,21 @@ detect_location() {
   printf '%s|%s\n' "${cc^^}" "$(country_to_name "$cc")"
 }
 
+# 按两位国家码选择默认 SNI（Reality 与 TUIC 共用）
+default_sni_for_country() {
+  local code
+  code="$(printf '%s' "${1:-}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+  case "$code" in
+    JP) echo "www.yahoo.co.jp" ;;
+    SG) echo "www.grab.com" ;;
+    KR) echo "www.naver.com" ;;
+    HK) echo "www.hku.hk" ;;
+    US) echo "www.airbnb.com" ;;
+    TW) echo "www.gskill.com" ;;
+    *)  echo "${DEFAULT_SNI:-www.python.org}" ;;
+  esac
+}
+
 # -------------------------
 # 备份 / 下载 / 快捷入口
 # -------------------------
@@ -953,7 +976,7 @@ landing_count() {
 
 ask_free_port() {
   local proto="$1" suggested p
-  suggested="$(state_cli next-port --start "$MIN_NODE_PORT" --proto "$proto")" || suggested="$MIN_NODE_PORT"
+  suggested="$(state_cli next-port --start "$DEFAULT_NODE_PORT" --proto "$proto")" || suggested="$DEFAULT_NODE_PORT"
   while true; do
     read_line "监听端口 [${suggested}，0 取消]: " p || return $?
     [ "$p" != "0" ] || return "$CANCEL_RC"
@@ -1016,7 +1039,7 @@ resolve_landing_id() {
 add_node_wizard() {
   need_state
   step "添加节点"
-  local t_choice kind proto="tcp" port out_choice landing_id="" backup_id="" psk="" block_cn="" target="" target_port=""
+  local t_choice kind proto="tcp" port out_choice landing_id="" backup_id="" key_choice="" psk="" block_cn="" target="" target_port=""
   local -a flags=()
   echo "1) VLESS Reality"
   echo "2) TUIC v5"
@@ -1062,12 +1085,38 @@ add_node_wizard() {
     backup_id="$(resolve_landing_id "$backup_id")" || return $?
     [ -z "$backup_id" ] || flags+=(--backup "$backup_id")
   fi
+  echo "密钥:"
+  echo "1) 默认（直接回车）"
+  echo "2) 随机"
+  read_line "选择 [默认 1]: " key_choice || return $?
+  case "${key_choice:-1}" in
+    1)
+      if [ "$kind" = "snell" ]; then
+        psk="$(jq -r '.snell_psk // empty' "$STATE_FILE" 2>/dev/null || true)"
+        [ -z "$psk" ] || flags+=(--psk "$psk")
+      fi
+      ;;
+    2)
+      if ! singbox_plus_supports 'state node-add .*--random-key'; then
+        err "当前 singbox-plus 版本较旧，请先执行「更新面板」升级后再随机生成节点密钥。"
+        return 1
+      fi
+      flags+=(--random-key)
+      ;;
+    *)
+      err "密钥选项无效。"
+      return 1
+      ;;
+  esac
   if [ "$kind" = "ss2022" ]; then
-    read_line "是否拒绝 CN 源 IP？[y/N]: " block_cn || return $?
-    [[ "${block_cn,,}" =~ ^(y|yes)$ ]] && flags+=(--block-cn)
-  elif [ "$kind" = "snell" ]; then
-    read_line "自定义 PSK（留空自动随机生成）: " psk || return $?
-    [ -z "$psk" ] || flags+=(--psk "$psk")
+    read_line "是否拒绝 CN 源 IP？[Y/n]: " block_cn || return $?
+    if [[ "${block_cn,,}" =~ ^(n|no)$ ]]; then
+      if singbox_plus_supports 'state node-add .*--block-cn=true\|false'; then
+        flags+=(--block-cn=false)
+      fi
+    else
+      flags+=(--block-cn)
+    fi
   fi
   state_cli node-add "${flags[@]}" >/dev/null || return 1
   sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
@@ -1568,6 +1617,274 @@ autostart_wizard() {
   esac
 }
 
+# -------------------------
+# BBR + fq（兼容多发行版与重启持久化）
+# -------------------------
+bbr_sysctl_get() {
+  local key="$1" path val=""
+  path="${SYSCTL_PROC_ROOT}/${key//./\/}"
+  if [ -r "$path" ]; then
+    IFS= read -r val < "$path" || true
+  elif [ -z "$TEST_ROOT" ] && command -v sysctl >/dev/null 2>&1; then
+    val="$(sysctl -n "$key" 2>/dev/null || true)"
+  fi
+  trim "$val"
+}
+
+bbr_sysctl_set() {
+  local key="$1" val="$2" path
+  path="${SYSCTL_PROC_ROOT}/${key//./\/}"
+  if [ -n "$TEST_ROOT" ]; then
+    [ -d "$(dirname "$path")" ] || return 1
+    printf '%s\n' "$val" > "$path" || return 1
+    return 0
+  fi
+  if command -v sysctl >/dev/null 2>&1 && sysctl -w "${key}=${val}" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -w "$path" ]; then
+    printf '%s\n' "$val" > "$path" || return 1
+    return 0
+  fi
+  return 1
+}
+
+bbr_word_in() {
+  local needle="$1" haystack="$2" item
+  for item in $haystack; do
+    [ "$item" = "$needle" ] && return 0
+  done
+  return 1
+}
+
+bbr_is_persisted() {
+  [ -f "$SYSCTL_CONF_FILE" ] || return 1
+  grep -qE '^[[:space:]]*net\.core\.default_qdisc[[:space:]]*=[[:space:]]*fq[[:space:]]*$' "$SYSCTL_CONF_FILE" 2>/dev/null || return 1
+  grep -qE '^[[:space:]]*net\.ipv4\.tcp_congestion_control[[:space:]]*=[[:space:]]*bbr[[:space:]]*$' "$SYSCTL_CONF_FILE" 2>/dev/null || return 1
+}
+
+bbr_status_code() {
+  local cc qdisc
+  cc="$(bbr_sysctl_get net.ipv4.tcp_congestion_control)"
+  qdisc="$(bbr_sysctl_get net.core.default_qdisc)"
+  if [ "$cc" = "bbr" ] && [ "$qdisc" = "fq" ]; then
+    if bbr_is_persisted; then echo "enabled"; else echo "enabled_temp"; fi
+  elif [ "$cc" = "bbr" ] || [ "$qdisc" = "fq" ]; then
+    echo "partial"
+  else
+    echo "disabled"
+  fi
+}
+
+bbr_status_label() {
+  local code cc qdisc
+  code="$(bbr_status_code)"
+  case "$code" in
+    enabled) echo -e "${C_GREEN}● 已开启${C_RESET}" ;;
+    enabled_temp) echo -e "${C_YELLOW}● 已开启（未持久化）${C_RESET}" ;;
+    partial)
+      cc="$(bbr_sysctl_get net.ipv4.tcp_congestion_control)"
+      qdisc="$(bbr_sysctl_get net.core.default_qdisc)"
+      echo -e "${C_YELLOW}◐ 部分开启（${cc:-未知}/${qdisc:-未知}）${C_RESET}"
+      ;;
+    *) echo -e "${C_YELLOW}○ 未开启${C_RESET}" ;;
+  esac
+}
+
+bbr_save_backup() {
+  local prev_cc="$1" prev_qdisc="$2" tmp
+  [ -f "$BBR_BACKUP_FILE" ] && return 0
+  [ -n "$prev_cc" ] || [ -n "$prev_qdisc" ] || return 0
+  if [ "$prev_cc" = "bbr" ] && [ "$prev_qdisc" = "fq" ]; then return 0; fi
+  mkdir -p "$CONFIG_DIR" || return 1
+  tmp="${BBR_BACKUP_FILE}.tmp.$$"
+  {
+    printf 'prev_cc=%s\n' "$prev_cc"
+    printf 'prev_qdisc=%s\n' "$prev_qdisc"
+  } > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$BBR_BACKUP_FILE"
+}
+
+bbr_comment_sysctl_main() {
+  [ -f "$SYSCTL_MAIN_FILE" ] || return 0
+  grep -qE '^[[:space:]]*net\.(core\.default_qdisc|ipv4\.tcp_congestion_control)[[:space:]]*=' "$SYSCTL_MAIN_FILE" 2>/dev/null || return 0
+  local tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/singbox-sysctl.XXXXXXXX")" || return 1
+  if awk '/^[[:space:]]*net\.(core\.default_qdisc|ipv4\.tcp_congestion_control)[[:space:]]*=/{print "# (disabled by easysingbox bbr) " $0; next} {print}' "$SYSCTL_MAIN_FILE" > "$tmp"; then
+    cat "$tmp" > "$SYSCTL_MAIN_FILE" || { rm -f -- "$tmp"; return 1; }
+  else
+    rm -f -- "$tmp"
+    return 1
+  fi
+  rm -f -- "$tmp"
+}
+
+bbr_restore_sysctl_main() {
+  [ -f "$SYSCTL_MAIN_FILE" ] || return 0
+  grep -q '^# (disabled by easysingbox bbr) ' "$SYSCTL_MAIN_FILE" 2>/dev/null || return 0
+  local tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/singbox-sysctl.XXXXXXXX")" || return 1
+  if awk '{sub(/^# \(disabled by easysingbox bbr\) /, ""); print}' "$SYSCTL_MAIN_FILE" > "$tmp"; then
+    cat "$tmp" > "$SYSCTL_MAIN_FILE" || { rm -f -- "$tmp"; return 1; }
+  else
+    rm -f -- "$tmp"
+    return 1
+  fi
+  rm -f -- "$tmp"
+}
+
+bbr_enable() {
+  local prev_cc prev_qdisc avail new_cc new_qdisc tmp_conf tmp_mod had_backup=0
+  prev_cc="$(bbr_sysctl_get net.ipv4.tcp_congestion_control)"
+  prev_qdisc="$(bbr_sysctl_get net.core.default_qdisc)"
+  avail="$(bbr_sysctl_get net.ipv4.tcp_available_congestion_control)"
+
+  if ! bbr_word_in "bbr" "$avail" && [ -z "$TEST_ROOT" ] && command -v modprobe >/dev/null 2>&1; then
+    modprobe tcp_bbr 2>/dev/null || true
+    avail="$(bbr_sysctl_get net.ipv4.tcp_available_congestion_control)"
+  fi
+  if ! bbr_word_in "bbr" "$avail"; then
+    err "当前内核不支持 BBR（可用拥塞控制: ${avail:-未知}；通常需要 Linux 内核 >= 4.9，且部分 OpenVZ/LXC 容器不可用）。"
+    return 1
+  fi
+  if [ -z "$TEST_ROOT" ] && command -v modprobe >/dev/null 2>&1; then
+    modprobe sch_fq 2>/dev/null || true
+  fi
+
+  [ -f "$BBR_BACKUP_FILE" ] && had_backup=1
+  bbr_save_backup "$prev_cc" "$prev_qdisc" || { err "保存原网络参数备份失败。"; return 1; }
+
+  if ! bbr_sysctl_set net.core.default_qdisc fq; then
+    [ "$had_backup" = 1 ] || rm -f -- "$BBR_BACKUP_FILE"
+    err "设置 net.core.default_qdisc=fq 失败（当前内核可能不支持 fq 队列调度）。"
+    return 1
+  fi
+  if ! bbr_sysctl_set net.ipv4.tcp_congestion_control bbr; then
+    [ -n "$prev_qdisc" ] && bbr_sysctl_set net.core.default_qdisc "$prev_qdisc" >/dev/null 2>&1 || true
+    [ "$had_backup" = 1 ] || rm -f -- "$BBR_BACKUP_FILE"
+    err "设置 net.ipv4.tcp_congestion_control=bbr 失败。"
+    return 1
+  fi
+
+  new_qdisc="$(bbr_sysctl_get net.core.default_qdisc)"
+  new_cc="$(bbr_sysctl_get net.ipv4.tcp_congestion_control)"
+  if [ "$new_qdisc" != "fq" ] || [ "$new_cc" != "bbr" ]; then
+    [ -n "$prev_qdisc" ] && bbr_sysctl_set net.core.default_qdisc "$prev_qdisc" >/dev/null 2>&1 || true
+    [ -n "$prev_cc" ] && bbr_sysctl_set net.ipv4.tcp_congestion_control "$prev_cc" >/dev/null 2>&1 || true
+    [ "$had_backup" = 1 ] || rm -f -- "$BBR_BACKUP_FILE"
+    err "校验失败（实际值: 拥塞控制=${new_cc:-未知}，队列调度=${new_qdisc:-未知}）。"
+    return 1
+  fi
+
+  mkdir -p "$SYSCTL_CONF_DIR" || { err "创建 ${SYSCTL_CONF_DIR} 失败。"; return 1; }
+  tmp_conf="${SYSCTL_CONF_FILE}.tmp.$$"
+  cat > "$tmp_conf" <<'EOF'
+# Managed by easysingbox
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+EOF
+  chmod 644 "$tmp_conf" && mv -f "$tmp_conf" "$SYSCTL_CONF_FILE" || { rm -f -- "$tmp_conf"; err "写入 ${SYSCTL_CONF_FILE} 失败。"; return 1; }
+
+  # 避免 /etc/sysctl.conf 中的同名旧配置在部分发行版重启时覆盖本配置。
+  bbr_comment_sysctl_main || warn "未能注释 ${SYSCTL_MAIN_FILE} 中的冲突配置，请手动检查。"
+
+  if mkdir -p "$MODULES_LOAD_DIR" 2>/dev/null; then
+    tmp_mod="${MODULES_LOAD_FILE}.tmp.$$"
+    printf '# Managed by easysingbox\ntcp_bbr\nsch_fq\n' > "$tmp_mod" && chmod 644 "$tmp_mod" && mv -f "$tmp_mod" "$MODULES_LOAD_FILE" || rm -f -- "$tmp_mod"
+  fi
+  if [ -z "$TEST_ROOT" ] && [ "$SERVICE_MANAGER" = "openrc" ] && command -v rc-update >/dev/null 2>&1; then
+    rc-update add modules boot >/dev/null 2>&1 || true
+    rc-update add sysctl boot >/dev/null 2>&1 || true
+  fi
+  if [ -z "$TEST_ROOT" ] && command -v sysctl >/dev/null 2>&1; then
+    sysctl -p "$SYSCTL_CONF_FILE" >/dev/null 2>&1 || true
+  fi
+
+  ok "已开启 BBR + fq 并写入持久化配置（${SYSCTL_CONF_FILE}），重启后自动生效。"
+}
+
+bbr_disable() {
+  local avail prev_cc="" prev_qdisc="" target_cc="" target_qdisc="" k v item
+
+  if [ -f "$BBR_BACKUP_FILE" ]; then
+    while IFS='=' read -r k v; do
+      case "$k" in
+        prev_cc) prev_cc="$(trim "$v")" ;;
+        prev_qdisc) prev_qdisc="$(trim "$v")" ;;
+      esac
+    done < "$BBR_BACKUP_FILE"
+  fi
+
+  rm -f -- "$SYSCTL_CONF_FILE" "$MODULES_LOAD_FILE"
+  bbr_restore_sysctl_main || warn "未能恢复 ${SYSCTL_MAIN_FILE} 中原注释配置，请手动检查。"
+
+  avail="$(bbr_sysctl_get net.ipv4.tcp_available_congestion_control)"
+  if [[ "$prev_cc" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$prev_cc" != "bbr" ] && { [ -z "$avail" ] || bbr_word_in "$prev_cc" "$avail"; }; then
+    target_cc="$prev_cc"
+  elif bbr_word_in "cubic" "$avail"; then
+    target_cc="cubic"
+  elif bbr_word_in "reno" "$avail"; then
+    target_cc="reno"
+  else
+    for item in $avail; do
+      if [ "$item" != "bbr" ]; then target_cc="$item"; break; fi
+    done
+    [ -n "$target_cc" ] || target_cc="cubic"
+  fi
+
+  if [[ "$prev_qdisc" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$prev_qdisc" != "fq" ]; then
+    target_qdisc="$prev_qdisc"
+  else
+    target_qdisc="fq_codel"
+  fi
+
+  if ! bbr_sysctl_set net.ipv4.tcp_congestion_control "$target_cc"; then
+    err "恢复拥塞控制为 ${target_cc} 失败。"
+    return 1
+  fi
+  if ! bbr_sysctl_set net.core.default_qdisc "$target_qdisc"; then
+    if [ "$target_qdisc" != "pfifo_fast" ] && bbr_sysctl_set net.core.default_qdisc pfifo_fast; then
+      target_qdisc="pfifo_fast"
+    else
+      err "恢复队列调度失败（尝试 ${target_qdisc} / pfifo_fast）。"
+      return 1
+    fi
+  fi
+
+  rm -f -- "$BBR_BACKUP_FILE"
+  if [ -f "$SYSCTL_MAIN_FILE" ] && grep -qE '^[[:space:]]*(net\.core\.default_qdisc[[:space:]]*=[[:space:]]*fq|net\.ipv4\.tcp_congestion_control[[:space:]]*=[[:space:]]*bbr)[[:space:]]*$' "$SYSCTL_MAIN_FILE" 2>/dev/null; then
+    warn "${SYSCTL_MAIN_FILE} 中仍存在 BBR/fq 手动配置，重启后可能重新开启，请按需检查。"
+  fi
+  ok "已关闭 BBR + fq 并移除持久化配置（当前: ${target_cc} / ${target_qdisc}）。"
+}
+
+bbr_wizard() {
+  local choice cc qdisc avail persist_str
+  step "BBR + fq 网络加速"
+  cc="$(bbr_sysctl_get net.ipv4.tcp_congestion_control)"
+  qdisc="$(bbr_sysctl_get net.core.default_qdisc)"
+  avail="$(bbr_sysctl_get net.ipv4.tcp_available_congestion_control)"
+  if bbr_is_persisted; then
+    persist_str="${C_GREEN}已配置${C_RESET}（${SYSCTL_CONF_FILE}）"
+  else
+    persist_str="${C_YELLOW}未配置${C_RESET}"
+  fi
+  echo "拥塞控制: ${cc:-未知}（可用: ${avail:-未知}）"
+  echo "队列调度: ${qdisc:-未知}"
+  echo -e "持久化配置: ${persist_str}"
+  echo -e "当前状态: $(bbr_status_label)"
+  echo
+  echo "1) 开启 BBR + fq"
+  echo "2) 关闭 BBR + fq"
+  echo "0) 返回"
+  read_line "请选择: " choice || return "$CANCEL_RC"
+  case "$choice" in
+    1) bbr_enable ;;
+    2) bbr_disable ;;
+    0|"") return "$CANCEL_RC" ;;
+    *) warn "输入错误。"; return 1 ;;
+  esac
+}
+
 stop_singbox_wizard() {
   step "关闭 sing-box"
   is_singbox_running || { info "sing-box 当前未运行。"; return "$CANCEL_RC"; }
@@ -1994,7 +2311,8 @@ singbox_management_menu() {
     echo "5) 更新 sing-box 内核"
     echo "6) 更新面板"
     echo "7) 开机自启"
-    echo "8) 卸载 sing-box"
+    echo "8) BBR + fq"
+    echo "9) 卸载 sing-box"
     echo "0) 返回"
     read_line "请输入选项: " choice || return 0
     case "$choice" in
@@ -2005,7 +2323,8 @@ singbox_management_menu() {
       5) act update_core_wizard ;;
       6) rc=0; act update_panel_wizard || rc=$?; [ "$rc" = "$RESTART_PANEL_RC" ] && return "$rc" ;;
       7) act autostart_wizard ;;
-      8) rc=0; act uninstall_all || rc=$?; [ "$rc" = "$EXIT_PANEL_RC" ] && return "$rc" ;;
+      8) act bbr_wizard ;;
+      9) rc=0; act uninstall_all || rc=$?; [ "$rc" = "$EXIT_PANEL_RC" ] && return "$rc" ;;
       0|"") return 0 ;;
       *) warn "输入错误。" ;;
     esac
@@ -2077,7 +2396,7 @@ install_wizard() {
     state_cli validate || die "已有 sb.json 校验失败，拒绝重新初始化。"
     ok "沿用已有有效状态文件 ${STATE_FILE}。"
   else
-    local ip_ver="ipv4" ip="" loc_info cc flag loc sni="$DEFAULT_SNI"
+    local ip_ver="ipv4" ip="" loc_info cc flag loc sni=""
     local -a init_flags=()
     if ip="$(detect_public_ip 4)"; then ip_ver="ipv4"
     elif ip="$(detect_public_ip 6)"; then ip_ver="ipv6"
@@ -2093,6 +2412,7 @@ install_wizard() {
     fi
     loc_info="$(detect_location "$ip")"
     IFS='|' read -r cc flag loc <<<"$loc_info"
+    sni="$(default_sni_for_country "$cc")"
     state_cli init ${init_flags[@]+"${init_flags[@]}"} --server-ip "$ip" --ip-version "$ip_ver" --country "$cc" --flag "$flag" --loc "$loc" --sni "$sni" || die "初始化 sb.json 失败。"
   fi
 

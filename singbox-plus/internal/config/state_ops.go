@@ -27,6 +27,25 @@ const (
 	defaultSNI        = "www.python.org"
 )
 
+func defaultSNIForCountry(country string) string {
+	switch strings.ToUpper(strings.TrimSpace(country)) {
+	case "JP":
+		return "www.yahoo.co.jp"
+	case "SG":
+		return "www.grab.com"
+	case "KR":
+		return "www.naver.com"
+	case "HK":
+		return "www.hku.hk"
+	case "US":
+		return "www.airbnb.com"
+	case "TW":
+		return "www.gskill.com"
+	default:
+		return defaultSNI
+	}
+}
+
 // StateOps performs locked, validated CRUD operations against sb.json.
 type StateOps struct {
 	StatePath string
@@ -152,7 +171,7 @@ func (o StateOps) Init(ctx context.Context, opts InitOptions) (object, error) {
 	}
 	sni := opts.SNI
 	if sni == "" {
-		sni = defaultSNI
+		sni = defaultSNIForCountry(opts.Country)
 	}
 	if !schema.IsValidSNI(sni) {
 		return nil, fmt.Errorf("SNI 格式无效: %s", sni)

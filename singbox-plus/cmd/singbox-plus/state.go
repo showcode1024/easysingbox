@@ -183,11 +183,22 @@ func runState(args []string) int {
 		fs.IntVar(&o.TargetPort, "target-port", 0, "forward destination port")
 		fs.StringVar(&o.Landing, "landing", "", "primary landing id")
 		fs.StringVar(&o.Backup, "backup", "", "backup landing id")
+		fs.StringVar(&o.SNI, "sni", "", "optional SNI override (vless|tuic)")
+		fs.StringVar(&o.RealityPrivateKey, "private-key", "", "optional Reality private key override (vless)")
+		fs.StringVar(&o.ShortID, "short-id", "", "optional Reality short_id override (vless)")
+		fs.StringVar(&o.SS2022Key, "ss2022-key", "", "optional SS-2022 server key override (ss2022)")
 		fs.StringVar(&o.PSK, "psk", "", "snell PSK")
-		fs.BoolVar(&o.BlockCN, "block-cn", false, "block CN source IPs (ss2022)")
+		fs.BoolVar(&o.RandomKey, "random-key", false, "generate random per-node key(s)")
+		blockCN := fs.Bool("block-cn", true, "block CN source IPs (ss2022, default true)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "block-cn" {
+				v := *blockCN
+				o.BlockCN = &v
+			}
+		})
 		node, err := ops().NodeAdd(ctx, o)
 		if err != nil {
 			return fail(err)

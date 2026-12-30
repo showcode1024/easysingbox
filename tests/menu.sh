@@ -71,7 +71,7 @@ trap 'rm -rf -- "$root"' EXIT
   }
   sync_failover_service(){ :; }
   create_landing_inline(){ echo landing_new; }
-  add_node_wizard <<< $'1\n\ny\n2\n1'
+  add_node_wizard <<< $'1\n\ny\n2\n1\n'
   grep -q -- '--landing landing_b --backup landing_a' "$root/action"
   modify_node_wizard <<< $'1\n3\n2\nlanding_b\nnew\n0' || test $? -eq "$CANCEL_RC"
   grep -q -- '--outbound landing --landing landing_b --backup landing_new' "$root/action"
@@ -215,4 +215,64 @@ trap 'rm -rf -- "$root"' EXIT
   test ! -f "$root/packages"
   missing='flock ss' install_deps
   grep -qx 'util-linux iproute2' "$root/packages"
+)
+
+(
+  TEST_ROOT="$root/bbr" SOURCE_ONLY=1
+  source ./install-singbox.sh
+  SERVICE_MANAGER=test
+  mkdir -p "$CONFIG_DIR" "$SYSCTL_PROC_ROOT/net/ipv4" "$SYSCTL_PROC_ROOT/net/core" "$SYSCTL_CONF_DIR"
+  echo '{}' > "$STATE_FILE"
+  printf 'cubic\n' > "$SYSCTL_PROC_ROOT/net/ipv4/tcp_congestion_control"
+  printf 'fq_codel\n' > "$SYSCTL_PROC_ROOT/net/core/default_qdisc"
+  printf 'reno cubic bbr\n' > "$SYSCTL_PROC_ROOT/net/ipv4/tcp_available_congestion_control"
+  printf 'net.core.default_qdisc = fq_codel\nnet.ipv4.tcp_congestion_control = cubic\n# keep me\n' > "$SYSCTL_MAIN_FILE"
+  orig_sysctl="$(cat "$SYSCTL_MAIN_FILE")"
+  print_status_bar(){ :; }
+  print_listen_summary(){ :; }
+
+  # Secondary menu lists BBR+fq cleanly; status is displayed inside bbr_wizard.
+  out="$(singbox_management_menu <<< 0)"
+  [[ "$out" == *"8) BBR + fq"* && "$out" != *"8) BBR + fq（"* && "$out" == *"9) 卸载 sing-box"* ]]
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"当前状态: ○ 未开启"* ]]
+
+  # Enable persists sysctl + modules-load, comments conflicting sysctl.conf, and updates status.
+  out="$(bbr_wizard <<< 1)"
+  [[ "$out" == *"已开启 BBR + fq"* ]]
+  test "$(cat "$SYSCTL_PROC_ROOT/net/ipv4/tcp_congestion_control")" = "bbr"
+  test "$(cat "$SYSCTL_PROC_ROOT/net/core/default_qdisc")" = "fq"
+  grep -qx 'net.core.default_qdisc = fq' "$SYSCTL_CONF_FILE"
+  grep -qx 'net.ipv4.tcp_congestion_control = bbr' "$SYSCTL_CONF_FILE"
+  grep -qx 'tcp_bbr' "$MODULES_LOAD_FILE"
+  grep -qx 'sch_fq' "$MODULES_LOAD_FILE"
+  grep -qx '# (disabled by easysingbox bbr) net.ipv4.tcp_congestion_control = cubic' "$SYSCTL_MAIN_FILE"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"当前状态: ● 已开启"* ]]
+
+  # Partial / unpersisted states reported accurately.
+  rm "$SYSCTL_CONF_FILE"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"当前状态: ● 已开启（未持久化）"* ]]
+  printf 'fq_codel\n' > "$SYSCTL_PROC_ROOT/net/core/default_qdisc"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"当前状态: ◐ 部分开启（bbr/fq_codel）"* ]]
+
+  # Disable restores original values and original sysctl.conf, removing persistence files.
+  printf 'fq\n' > "$SYSCTL_PROC_ROOT/net/core/default_qdisc"
+  out="$(bbr_wizard <<< 2)"
+  [[ "$out" == *"已关闭 BBR + fq"* ]]
+  test "$(cat "$SYSCTL_PROC_ROOT/net/ipv4/tcp_congestion_control")" = "cubic"
+  test "$(cat "$SYSCTL_PROC_ROOT/net/core/default_qdisc")" = "fq_codel"
+  test ! -e "$SYSCTL_CONF_FILE"
+  test ! -e "$MODULES_LOAD_FILE"
+  test ! -e "$BBR_BACKUP_FILE"
+  test "$(cat "$SYSCTL_MAIN_FILE")" = "$orig_sysctl"
+
+  # Unsupported kernel rejects cleanly without creating persistence files.
+  printf 'reno cubic\n' > "$SYSCTL_PROC_ROOT/net/ipv4/tcp_available_congestion_control"
+  if bbr_wizard <<< 1 2>"$root/bbr-err"; then exit 1; fi
+  grep -q '不支持 BBR' "$root/bbr-err"
+  test ! -e "$SYSCTL_CONF_FILE"
+  test "$(cat "$SYSCTL_PROC_ROOT/net/ipv4/tcp_congestion_control")" = "cubic"
 )

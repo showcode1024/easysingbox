@@ -3,6 +3,8 @@
 package schema
 
 import (
+	"crypto/ecdh"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -13,11 +15,34 @@ import (
 )
 
 var (
-	domainLabelRe   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-	digitsOnlyRe    = regexp.MustCompile(`^[0-9]+$`)
-	ss2022PassRe    = regexp.MustCompile(`^[A-Za-z0-9+/]{21}[AQgw]==$`)
-	snellUserKeyRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{6,128}$`)
+	domainLabelRe    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	digitsOnlyRe     = regexp.MustCompile(`^[0-9]+$`)
+	ss2022PassRe     = regexp.MustCompile(`^[A-Za-z0-9+/]{21}[AQgw]==$`)
+	snellUserKeyRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{6,128}$`)
+	realityShortIDRe = regexp.MustCompile(`^[0-9a-fA-F]{2,16}$`)
 )
+
+// DeriveRealityPublicKey validates an X25519 Reality private key (43-char raw URL-safe Base64)
+// and returns the matching public key in the same encoding.
+func DeriveRealityPublicKey(privKey string) (string, error) {
+	if len(privKey) != 43 {
+		return "", fmt.Errorf("Reality Private Key 格式无效")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(privKey)
+	if err != nil || len(raw) != 32 {
+		return "", fmt.Errorf("Reality Private Key 格式无效")
+	}
+	key, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return "", fmt.Errorf("Reality Private Key 格式无效")
+	}
+	return base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()), nil
+}
+
+// IsValidRealityShortID validates a Reality short ID (even-length hex, 2..16 chars).
+func IsValidRealityShortID(s string) bool {
+	return len(s)%2 == 0 && realityShortIDRe.MatchString(s)
+}
 
 // IsValidSS2022Pass validates a 16-byte standard Base64 key for 2022-blake3-aes-128-gcm.
 func IsValidSS2022Pass(s string) bool {

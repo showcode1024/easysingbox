@@ -78,16 +78,21 @@ func (o StateOps) NextPort(start int, proto string) (int, error) {
 
 // NodeAddOptions defines parameters for adding a node.
 type NodeAddOptions struct {
-	Type          string
-	Port          int
-	Proto         string // forward only: tcp|udp|tcp+udp (defaults to tcp+udp)
-	Target        string // forward only: destination IP or hostname
-	TargetPort    int    // forward only: destination port (1..65535)
-	Landing       string
-	Backup        string
-	PSK           string
-	BlockCN       bool
-	UseDefaultPSK bool
+	Type              string
+	Port              int
+	Proto             string // forward only: tcp|udp|tcp+udp (defaults to tcp+udp)
+	Target            string // forward only: destination IP or hostname
+	TargetPort        int    // forward only: destination port (1..65535)
+	Landing           string
+	Backup            string
+	SNI               string // vless|tuic optional per-node SNI override
+	RealityPrivateKey string // vless optional per-node Reality X25519 private key override
+	ShortID           string // vless optional per-node Reality short_id override
+	SS2022Key         string // ss2022 optional per-node server key override
+	PSK               string
+	RandomKey         bool  // generate fresh per-node key(s) instead of inheriting sb.json defaults
+	BlockCN           *bool // nil defaults to true for ss2022
+	UseDefaultPSK     bool  // 兼容旧参数；留空时默认使用 sb.json 中的 snell_psk
 }
 
 func nodeNameBase(st object, kind, outbound string) string {
@@ -184,8 +189,8 @@ func (o StateOps) NodeAddBatch(ctx context.Context, opts []NodeAddOptions) ([]ob
 
 func appendNode(st object, opts NodeAddOptions) (object, error) {
 	if opts.Type == "forward" {
-		if opts.Landing != "" || opts.Backup != "" || opts.PSK != "" || opts.BlockCN {
-			return nil, fmt.Errorf("纯转发节点不支持落地、PSK 或禁 CN 选项")
+		if opts.Landing != "" || opts.Backup != "" || opts.SNI != "" || opts.RealityPrivateKey != "" || opts.ShortID != "" || opts.SS2022Key != "" || opts.PSK != "" || opts.RandomKey || opts.BlockCN != nil {
+			return nil, fmt.Errorf("纯转发节点不支持落地、SNI、密钥或禁 CN 选项")
 		}
 		netProto := opts.Proto
 		if netProto == "" {
@@ -259,12 +264,84 @@ func appendNode(st object, opts NodeAddOptions) (object, error) {
 			node["backup_landing_id"] = opts.Backup
 		}
 	}
-	if opts.Type == "ss2022" && opts.BlockCN {
+	if opts.SNI != "" {
+		if opts.Type != "vless" && opts.Type != "tuic" {
+			return nil, fmt.Errorf("仅 VLESS 和 TUIC 节点支持 SNI")
+		}
+		if !schema.IsValidSNI(opts.SNI) {
+			return nil, fmt.Errorf("SNI 格式无效: %s", opts.SNI)
+		}
+		node["sni"] = opts.SNI
+	}
+	if opts.RealityPrivateKey != "" {
+		if opts.Type != "vless" {
+			return nil, fmt.Errorf("仅 VLESS 节点支持 Reality Private Key")
+		}
+		pubKey, err := schema.DeriveRealityPublicKey(opts.RealityPrivateKey)
+		if err != nil {
+			return nil, err
+		}
+		node["private_key"] = opts.RealityPrivateKey
+		node["public_key"] = pubKey
+	}
+	if opts.ShortID != "" {
+		if opts.Type != "vless" {
+			return nil, fmt.Errorf("仅 VLESS 节点支持 Reality ShortID")
+		}
+		if !schema.IsValidRealityShortID(opts.ShortID) {
+			return nil, fmt.Errorf("Reality ShortID 必须为 2-16 位偶数长度十六进制")
+		}
+		node["short_id"] = strings.ToLower(opts.ShortID)
+	}
+	if opts.SS2022Key != "" {
+		if opts.Type != "ss2022" {
+			return nil, fmt.Errorf("仅 SS-2022 节点支持 SS-2022 服务端密钥")
+		}
+		if !schema.IsValidSS2022Pass(opts.SS2022Key) {
+			return nil, fmt.Errorf("SS-2022 服务端密钥无效")
+		}
+		node["ss2022_pass"] = opts.SS2022Key
+	}
+	if opts.Type == "vless" && opts.RandomKey {
+		if opts.RealityPrivateKey == "" {
+			priv, pub, err := randomRealityKeypair()
+			if err != nil {
+				return nil, err
+			}
+			node["private_key"] = priv
+			node["public_key"] = pub
+		}
+		if opts.ShortID == "" {
+			sid, err := randomHex(8)
+			if err != nil {
+				return nil, err
+			}
+			node["short_id"] = sid
+		}
+	}
+	if opts.Type == "tuic" && opts.RandomKey {
+		pass, err := randomHex(16)
+		if err != nil {
+			return nil, err
+		}
+		node["tuic_pass"] = pass
+	}
+	if opts.Type == "ss2022" && opts.RandomKey && opts.SS2022Key == "" {
+		k, err := randomSS2022Key()
+		if err != nil {
+			return nil, err
+		}
+		node["ss2022_pass"] = k
+	}
+	if opts.BlockCN != nil && opts.Type != "ss2022" {
+		return nil, fmt.Errorf("仅 SS-2022 节点支持禁 CN 选项")
+	}
+	if opts.Type == "ss2022" && (opts.BlockCN == nil || *opts.BlockCN) {
 		node["block_cn"] = true
 	}
 	if opts.Type == "snell" {
 		psk := opts.PSK
-		if psk == "" && opts.UseDefaultPSK {
+		if psk == "" && !opts.RandomKey {
 			if def := str(st, "snell_psk"); def != "" && schema.IsValidSnellPSK(def) {
 				psk = def
 			}

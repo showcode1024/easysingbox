@@ -16,6 +16,7 @@ type InboundInfo struct {
 	Failover       string `json:"failover,omitempty"`
 	PublicKey      string `json:"public_key,omitempty"`
 	ShortID        string `json:"short_id,omitempty"`
+	TUICPass       string `json:"tuic_pass,omitempty"`
 	SkipCertVerify bool   `json:"skip_cert_verify,omitempty"`
 	Method         string `json:"method,omitempty"`
 	ServerKey      string `json:"server_key,omitempty"`

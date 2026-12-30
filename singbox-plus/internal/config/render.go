@@ -178,7 +178,7 @@ func inbound(s, n object, users []object, p Paths) (object, error) {
 			if kind == "vless" {
 				entry["flow"] = "xtls-rprx-vision"
 			} else {
-				entry["password"] = u["tuic_pass"]
+				entry["password"] = schema.NodeTUICPass(n, str(u, "tuic_pass"))
 			}
 			auth = append(auth, entry)
 		}
@@ -187,7 +187,7 @@ func inbound(s, n object, users []object, p Paths) (object, error) {
 		if kind == "vless" {
 			in["tls"] = object{"enabled": true, "server_name": sni, "reality": object{
 				"enabled": true, "handshake": object{"server": sni, "server_port": 443},
-				"private_key": s["private_key"], "short_id": []any{s["short_id"]}}}
+				"private_key": schema.NodeRealityPrivateKey(s, n), "short_id": []any{schema.NodeRealityShortID(s, n)}}}
 		} else {
 			in["congestion_control"] = "bbr"
 			in["auth_timeout"] = "3s"

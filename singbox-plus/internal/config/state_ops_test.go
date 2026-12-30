@@ -38,6 +38,42 @@ func newTestStateOps(t *testing.T) (StateOps, *fakeService) {
 	return ops, svc
 }
 
+func TestInitDefaultSNIByCountry(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name    string
+		country string
+		sni     string
+		want    string
+	}{
+		{name: "JP", country: "JP", want: "www.yahoo.co.jp"},
+		{name: "SG", country: "SG", want: "www.grab.com"},
+		{name: "KR", country: "KR", want: "www.naver.com"},
+		{name: "HK", country: "HK", want: "www.hku.hk"},
+		{name: "US", country: "US", want: "www.airbnb.com"},
+		{name: "TW", country: "TW", want: "www.gskill.com"},
+		{name: "lower-and-space", country: " us ", want: "www.airbnb.com"},
+		{name: "unknown-country", country: "DE", want: defaultSNI},
+		{name: "empty-country", country: "", want: defaultSNI},
+		{name: "XX-country", country: "XX", want: defaultSNI},
+		{name: "explicit-override", country: "JP", sni: "custom.example.org", want: "custom.example.org"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ops, _ := newTestStateOps(t)
+			st, err := ops.Init(ctx, InitOptions{
+				Defaults: true, ServerIP: "203.0.113.10", Country: tc.country, SNI: tc.sni,
+			})
+			if err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+			if st["reality_sni"] != tc.want || st["tuic_sni"] != tc.want {
+				t.Fatalf("got reality_sni=%v tuic_sni=%v, want %q", st["reality_sni"], st["tuic_sni"], tc.want)
+			}
+		})
+	}
+}
+
 func TestStateOpsCRUDPortConflictsManagedGuardAndSetIP(t *testing.T) {
 	ctx := context.Background()
 	ops, svc := newTestStateOps(t)
@@ -165,7 +201,7 @@ func TestStateOpsCRUDPortConflictsManagedGuardAndSetIP(t *testing.T) {
 		t.Fatal("UserDel must fail in managed mode")
 	}
 
-	// Snell nodes without --psk must receive distinct random PSKs (not global snell_psk).
+	// Snell nodes without --psk inherit the installation default snell_psk.
 	snell1, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "snell", Port: 20004})
 	if err != nil {
 		t.Fatalf("NodeAdd snell1: %v", err)
@@ -175,8 +211,9 @@ func TestStateOpsCRUDPortConflictsManagedGuardAndSetIP(t *testing.T) {
 		t.Fatalf("NodeAdd snell2: %v", err)
 	}
 	stAfterSnell, _ := ops.read()
-	if str(snell1, "psk") == "" || str(snell1, "psk") == str(stAfterSnell, "snell_psk") || str(snell1, "psk") == str(snell2, "psk") {
-		t.Fatalf("expected unique per-node Snell PSKs, got psk1=%q psk2=%q global=%q", str(snell1, "psk"), str(snell2, "psk"), str(stAfterSnell, "snell_psk"))
+	globalPSK := str(stAfterSnell, "snell_psk")
+	if globalPSK == "" || str(snell1, "psk") != globalPSK || str(snell2, "psk") != globalPSK {
+		t.Fatalf("expected Snell nodes to inherit global snell_psk=%q, got psk1=%q psk2=%q", globalPSK, str(snell1, "psk"), str(snell2, "psk"))
 	}
 
 	// Non-SS-2022 node must reject BlockCN mutation.
@@ -579,17 +616,214 @@ func TestNodeAddBatchUseDefaultPSK(t *testing.T) {
 		t.Fatalf("batch snell PSK = %q, want preset %q", str(added[1], "psk"), presetPSK)
 	}
 
-	// Normal NodeAdd without --psk must still generate unique random PSKs.
+	// Normal NodeAdd without --psk also inherits global snell_psk; explicit PSK overrides it.
 	snell1, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "snell", Port: 20003})
 	if err != nil {
 		t.Fatalf("NodeAdd snell1: %v", err)
 	}
-	snell2, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "snell", Port: 20004})
+	customPSK := "11223344556677889900aabbccddeeff"
+	snell2, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "snell", Port: 20004, PSK: customPSK})
 	if err != nil {
 		t.Fatalf("NodeAdd snell2: %v", err)
 	}
-	if str(snell1, "psk") == "" || str(snell1, "psk") == presetPSK || str(snell2, "psk") == presetPSK || str(snell1, "psk") == str(snell2, "psk") {
-		t.Fatalf("normal NodeAdd must generate unique random PSKs: psk1=%q psk2=%q preset=%q", str(snell1, "psk"), str(snell2, "psk"), presetPSK)
+	if str(snell1, "psk") != presetPSK {
+		t.Fatalf("normal NodeAdd snell PSK = %q, want preset %q", str(snell1, "psk"), presetPSK)
+	}
+	if str(snell2, "psk") != customPSK {
+		t.Fatalf("custom NodeAdd snell PSK = %q, want %q", str(snell2, "psk"), customPSK)
+	}
+}
+
+func TestNodeAddCustomPerNodeKeysAndDefaults(t *testing.T) {
+	ctx := context.Background()
+	ops, _ := newTestStateOps(t)
+	stInit, err := ops.Init(ctx, InitOptions{Defaults: true, ServerIP: "203.0.113.10", Country: "JP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	customPriv, customPub, err := randomRealityKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		customSID   = "a1b2c3d4"
+		customSNI   = "www.example.com"
+		customSSKey = "AQEBAQEBAQEBAQEBAQEBAQ=="
+	)
+	// Reject invalid formats and mismatched protocol flags.
+	for _, bad := range []NodeAddOptions{
+		{Type: "vless", Port: 20010, RealityPrivateKey: "bad-key"},
+		{Type: "vless", Port: 20010, ShortID: "xyz"},
+		{Type: "vless", Port: 20010, ShortID: "abc"},
+		{Type: "vless", Port: 20010, SS2022Key: customSSKey},
+		{Type: "tuic", Port: 20011, RealityPrivateKey: customPriv},
+		{Type: "tuic", Port: 20011, ShortID: customSID},
+		{Type: "ss2022", Port: 20012, SNI: customSNI},
+		{Type: "ss2022", Port: 20012, SS2022Key: "bad"},
+		{Type: "forward", Port: 20013, Target: "198.51.100.2", TargetPort: 443, SNI: customSNI},
+	} {
+		if _, err := ops.NodeAdd(ctx, bad); err == nil {
+			t.Fatalf("expected error for %+v", bad)
+		}
+	}
+
+	// Default ss2022 node blocks CN source IPs; explicit false disables it.
+	blockFalse := false
+	added, err := ops.NodeAddBatch(ctx, []NodeAddOptions{
+		{Type: "vless", Port: 20001},
+		{Type: "vless", Port: 20002, RealityPrivateKey: customPriv, ShortID: strings.ToUpper(customSID), SNI: customSNI},
+		{Type: "tuic", Port: 20003},
+		{Type: "tuic", Port: 20004, SNI: "tuic.example.com"},
+		{Type: "ss2022", Port: 20005},
+		{Type: "ss2022", Port: 20006, SS2022Key: customSSKey, BlockCN: &blockFalse},
+	})
+	if err != nil {
+		t.Fatalf("NodeAddBatch: %v", err)
+	}
+	if added[4]["block_cn"] != true {
+		t.Fatalf("default ss2022 node should set block_cn=true: %+v", added[4])
+	}
+	if _, hasBlockCN := added[5]["block_cn"]; hasBlockCN {
+		t.Fatalf("ss2022 node with BlockCN=false should not set block_cn: %+v", added[5])
+	}
+	if added[1]["private_key"] != customPriv || added[1]["public_key"] != customPub || added[1]["short_id"] != customSID || added[1]["sni"] != customSNI {
+		t.Fatalf("unexpected custom vless node: %+v", added[1])
+	}
+	if _, hasPriv := added[0]["private_key"]; hasPriv {
+		t.Fatal("default vless node should not duplicate global private_key")
+	}
+
+	st, err := ops.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := ops.manager().Paths
+	coreBytes, err := os.ReadFile(p.Core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var core object
+	if err := json.Unmarshal(coreBytes, &core); err != nil {
+		t.Fatal(err)
+	}
+	in := records(core, "inbounds")
+	r0 := in[0]["tls"].(object)["reality"].(object)
+	r1 := in[1]["tls"].(object)["reality"].(object)
+	if r0["private_key"] != stInit["private_key"] || r0["short_id"].([]any)[0] != stInit["short_id"] {
+		t.Fatalf("default vless inbound mismatch: %+v", r0)
+	}
+	if r1["private_key"] != customPriv || r1["short_id"].([]any)[0] != customSID || in[1]["tls"].(object)["server_name"] != customSNI {
+		t.Fatalf("custom vless inbound mismatch: %+v", in[1]["tls"])
+	}
+	if in[2]["tls"].(object)["server_name"] != "www.yahoo.co.jp" || in[3]["tls"].(object)["server_name"] != "tuic.example.com" {
+		t.Fatalf("tuic SNI mismatch: %+v %+v", in[2]["tls"], in[3]["tls"])
+	}
+	if in[4]["password"] != stInit["ss2022_pass"] || in[5]["password"] != customSSKey {
+		t.Fatalf("ss2022 server key mismatch: %v %v", in[4]["password"], in[5]["password"])
+	}
+
+	adv, err := inventory.Inbounds(st)
+	if err != nil || len(adv) != 6 {
+		t.Fatalf("inventory.Inbounds: %v len=%d", err, len(adv))
+	}
+	if adv[0].PublicKey != str(stInit, "public_key") || adv[1].PublicKey != customPub || adv[1].ShortID != customSID || adv[1].SNI != customSNI {
+		t.Fatalf("inventory vless mismatch: %+v %+v", adv[0], adv[1])
+	}
+	if adv[4].ServerKey != str(stInit, "ss2022_pass") || adv[5].ServerKey != customSSKey {
+		t.Fatalf("inventory ss2022 mismatch: %+v %+v", adv[4], adv[5])
+	}
+
+	info, yaml, err := Export(st, p, "myself")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{customPub, customSID, customSNI, "tuic.example.com", customSSKey, str(stInit, "public_key"), str(stInit, "ss2022_pass")} {
+		if !strings.Contains(string(info), want) || !strings.Contains(string(yaml), want) {
+			t.Fatalf("export missing %q", want)
+		}
+	}
+}
+
+func TestNodeAddRandomKeyAllProtocols(t *testing.T) {
+	ctx := context.Background()
+	ops, _ := newTestStateOps(t)
+	stInit, err := ops.Init(ctx, InitOptions{Defaults: true, ServerIP: "203.0.113.10", Country: "JP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Target: "198.51.100.1", TargetPort: 443, RandomKey: true}); err == nil {
+		t.Fatal("accepted RandomKey on forward node")
+	}
+	added, err := ops.NodeAddBatch(ctx, []NodeAddOptions{
+		{Type: "vless", Port: 20001, RandomKey: true},
+		{Type: "tuic", Port: 20002, RandomKey: true},
+		{Type: "ss2022", Port: 20003, RandomKey: true},
+		{Type: "snell", Port: 20004, RandomKey: true},
+	})
+	if err != nil {
+		t.Fatalf("NodeAddBatch(RandomKey): %v", err)
+	}
+	if str(added[0], "private_key") == "" || str(added[0], "private_key") == str(stInit, "private_key") || str(added[0], "public_key") == "" || str(added[0], "short_id") == str(stInit, "short_id") {
+		t.Fatalf("expected random vless reality keys: %+v", added[0])
+	}
+	if str(added[1], "tuic_pass") == "" || str(added[1], "tuic_pass") == str(stInit, "tuic_pass") {
+		t.Fatalf("expected random tuic_pass: %+v", added[1])
+	}
+	if str(added[2], "ss2022_pass") == "" || str(added[2], "ss2022_pass") == str(stInit, "ss2022_pass") {
+		t.Fatalf("expected random ss2022_pass: %+v", added[2])
+	}
+	if str(added[3], "psk") == "" || str(added[3], "psk") == str(stInit, "snell_psk") {
+		t.Fatalf("expected random snell psk: %+v", added[3])
+	}
+
+	st, err := ops.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := ops.manager().Paths
+	coreBytes, err := os.ReadFile(p.Core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var core object
+	if err := json.Unmarshal(coreBytes, &core); err != nil {
+		t.Fatal(err)
+	}
+	in := records(core, "inbounds")
+	r0 := in[0]["tls"].(object)["reality"].(object)
+	if r0["private_key"] != added[0]["private_key"] || r0["short_id"].([]any)[0] != added[0]["short_id"] {
+		t.Fatalf("rendered vless random reality mismatch: %+v", r0)
+	}
+	tuicUser := in[1]["users"].([]any)[0].(object)
+	if tuicUser["password"] != added[1]["tuic_pass"] {
+		t.Fatalf("rendered tuic password=%v, want %v", tuicUser["password"], added[1]["tuic_pass"])
+	}
+	if in[2]["password"] != added[2]["ss2022_pass"] || in[3]["psk"] != added[3]["psk"] {
+		t.Fatalf("rendered ss2022/snell mismatch: %v %v", in[2]["password"], in[3]["psk"])
+	}
+
+	adv, err := inventory.Inbounds(st)
+	if err != nil || len(adv) != 4 {
+		t.Fatalf("inventory.Inbounds: %v len=%d", err, len(adv))
+	}
+	if adv[0].PublicKey != str(added[0], "public_key") || adv[0].ShortID != str(added[0], "short_id") {
+		t.Fatalf("inventory vless mismatch: %+v", adv[0])
+	}
+	if adv[1].TUICPass != str(added[1], "tuic_pass") {
+		t.Fatalf("inventory tuic_pass=%q, want %q", adv[1].TUICPass, str(added[1], "tuic_pass"))
+	}
+	if adv[2].ServerKey != str(added[2], "ss2022_pass") || adv[3].PSK != str(added[3], "psk") {
+		t.Fatalf("inventory ss2022/snell mismatch: %+v %+v", adv[2], adv[3])
+	}
+
+	info, yaml, err := Export(st, p, "myself")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{str(added[0], "public_key"), str(added[0], "short_id"), str(added[1], "tuic_pass"), str(added[2], "ss2022_pass"), str(added[3], "psk")} {
+		if !strings.Contains(string(info), want) || !strings.Contains(string(yaml), want) {
+			t.Fatalf("export missing random value %q", want)
+		}
 	}
 }
 
@@ -610,7 +844,8 @@ func TestForwardNodeCRUDRenderIsolationAndExport(t *testing.T) {
 	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Proto: "icmp", Target: "198.51.100.1", TargetPort: 443}); err == nil {
 		t.Fatal("accepted invalid forward proto")
 	}
-	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Target: "198.51.100.1", TargetPort: 443, BlockCN: true}); err == nil {
+	blockTrue := true
+	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "forward", Port: 20010, Target: "198.51.100.1", TargetPort: 443, BlockCN: &blockTrue}); err == nil {
 		t.Fatal("accepted block_cn on forward node")
 	}
 	if _, err := ops.NodeAdd(ctx, NodeAddOptions{Type: "vless", Port: 20011, Target: "198.51.100.1", TargetPort: 443}); err == nil {

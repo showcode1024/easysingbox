@@ -24,12 +24,14 @@ conf="$root/etc/sing-box/config.json"
 # are simulated; all configuration, recovery, restarts and stats are real.
 (
   SOURCE_ONLY=1
-  source ./install-singbox.sh install -y vless=41454 tuic=41454 ss2022=41455 snell=41456
+  source ./install-singbox.sh install -y vless=41454 tuic=41454 snell=41456
   SERVICE_MANAGER=test
   detect_public_ip(){ echo 203.0.113.1; }
   detect_location(){ echo 'JP|JP|Tokyo'; }
   install_github_release(){ die "unexpected download"; }
   install_wizard
+  # unshare -n has no internet, so add the SS-2022 node with block_cn disabled here.
+  state_cli node-add --type ss2022 --port 41455 --block-cn=false >/dev/null
   test -x "$PANEL_FILE"
   jq -e '.nodes | length == 4' "$STATE_FILE" >/dev/null
   domain_list_add blocked_domains block <<<'example.org,*.example.net'

@@ -139,9 +139,16 @@ func Inbounds(state map[string]any) ([]model.InboundInfo, error) {
 		default:
 			tuic := proto == "tuic"
 			sni := field(schema.NodeSNI(state, n), 253)
-			key, sid := field(state["public_key"], 253), field(state["short_id"], 253)
+			key, sid := field(schema.NodeRealityPublicKey(state, n), 253), field(schema.NodeRealityShortID(state, n), 253)
+			tuicPass := ""
 			if tuic {
 				key, sid = "", ""
+				if p := field(n["tuic_pass"], 128); p != "" {
+					if !schema.ValidateUserCred("tuic", p) {
+						return nil, fmt.Errorf("TUIC 密码无效")
+					}
+					tuicPass = p
+				}
 			}
 			if strings.ContainsAny(sni, " \t\r\n/?#@\\") {
 				return nil, fmt.Errorf("入口 SNI 含非法字符")
@@ -149,6 +156,7 @@ func Inbounds(state map[string]any) ([]model.InboundInfo, error) {
 			info.SNI = sni
 			info.PublicKey = key
 			info.ShortID = sid
+			info.TUICPass = tuicPass
 			info.SkipCertVerify = tuic
 		}
 		result = append(result, info)
