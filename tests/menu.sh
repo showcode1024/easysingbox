@@ -174,10 +174,12 @@ trap 'rm -rf -- "$root"' EXIT
 
   # Blank display auto-detects landing IP/domain region (without polluting stdout id).
   detect_location(){ echo "$1" > "$root/land-lookup"; echo 'JP|🇯🇵|日本'; }
-  id="$(create_landing_inline <<< $'socks5\n1.2.3.4\n1080\n\n')"
+  id="$(create_landing_inline <<< $'socks5\n1.2.3.4\n1080\n\n' 2>"$root/land-err")"
   test "$id" = "landing_socks"
   grep -Fxq '1.2.3.4' "$root/land-lookup"
   grep -Fxq 'landing-add --json-stdin --display 🇯🇵日本：1.2.3.4' "$root/action"
+  out="$(landing_pool_menu <<< $'1\nsocks5\n1.2.3.4\n1080\n\n\n0' 2>&1)"
+  [[ "$out" != *$'\nlanding_socks\n'* ]]
 
   resolve_host_ip(){ echo 8.8.8.8; }
   id="$(create_landing_inline <<< $'socks5\njp.example.com\n1080\n\n')"

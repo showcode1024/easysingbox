@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.31.4"
+VERSION="2026.12.31.5"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.4}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.5}"
 
 MIN_NODE_PORT=10000
 DEFAULT_NODE_PORT=41454
@@ -858,9 +858,18 @@ country_to_name() {
 }
 
 detect_location() {
-  local ip="${1:-}" cc=""
-  cc="$(curl -fsSL --max-time 6 "https://ipinfo.io/${ip}/country" 2>/dev/null | tr -d '[:space:]' || true)"
-  if ! [[ "$cc" =~ ^[A-Za-z]{2}$ ]]; then cc="XX"; fi
+  local ip="${1:-}" cc="" url
+  for url in \
+    "https://ipinfo.io/${ip}/country" \
+    "https://ipapi.co/${ip}/country/" \
+    "http://ip-api.com/line/${ip}?fields=countryCode"; do
+    cc="$(curl -fsSL --max-time 6 "$url" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$cc" =~ ^[A-Za-z]{2}$ ]]; then
+      break
+    fi
+    cc=""
+  done
+  if [ -z "$cc" ]; then cc="XX"; fi
   printf '%s|%s\n' "${cc^^}" "$(country_to_name "$cc")"
 }
 
@@ -1016,7 +1025,7 @@ ask_free_port() {
 }
 
 create_landing_inline() {
-  local raw disp normalized created id server
+  local raw disp normalized created id shown server
   local s_host s_port s_user s_pass manual_json
   read_line "粘贴落地分享链接 (vless:// tuic:// socks5:// ss://，输入 socks5 手动填写，0 取消): " raw || return $?
   [ -n "$raw" ] && [ "$raw" != "0" ] || return "$CANCEL_RC"
@@ -1050,11 +1059,15 @@ create_landing_inline() {
     if [ -n "$server" ]; then
       info "正在检测落地节点地区..." >&2
       disp="$(detect_landing_display "$server")"
+      if [ -z "$disp" ]; then
+        warn "未能自动识别落地 IP 地区，已默认使用服务器地址。"
+      fi
     fi
   fi
   created="$(printf '%s\n' "$normalized" | state_cli landing-add --json-stdin --display "$disp")" || return 1
   id="$(jq -r '.id' <<<"$created")"
-  ok "已添加落地: ${id}" >&2
+  shown="$(jq -r '.display // .id' <<<"$created")"
+  ok "已添加落地: ${shown}" >&2
   printf '%s\n' "$id"
 }
 
@@ -1359,7 +1372,7 @@ landing_pool_menu() {
     echo "0) 返回"
     read_line "请输入选项: " choice || return 0
     case "$choice" in
-      1) act create_landing_inline ;;
+      1) act create_landing_inline >/dev/null ;;
       2)
         count="$(landing_count)"
         read_line "落地序号（0 取消）: " idx || continue
