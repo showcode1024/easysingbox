@@ -52,14 +52,15 @@ FAKE
 
   touch "$STATE_FILE"
   unset SCRIPT_URL SINGBOX_PLUS_VERSION
+  get_latest_singbox_plus_version(){ echo "2026.12.31.2"; }
   curl(){
     local output
     while [ "$1" != -o ]; do shift; done
     output="$2"
     case "$3" in
-      */installer-latest/install-singbox.sh)
+      */singbox-plus-v2026.12.31.2/install-singbox.sh)
         printf '#!/bin/bash\n[[ "$1" == upgrade && -z "${SINGBOX_PLUS_VERSION:-}" ]] || exit 1\ntouch "$TEST_ROOT/upgraded"\n' > "$output" ;;
-      */installer-latest/install-singbox.sh.sha256)
+      */singbox-plus-v2026.12.31.2/SHA256SUMS)
         (cd "$(dirname "$output")" && sha256sum install-singbox.sh) > "$output"
         if [ "${bad:-0}" = 1 ]; then echo '# changed' >> "$(dirname "$output")/install-singbox.sh"; fi ;;
       *) return 1 ;;
@@ -192,7 +193,7 @@ FAKE
   [[ "$out" == *"当前 sing-box 版本：v1.14.3.1，最新版本：v1.14.4"* && "$out" != *"当前已是最新版本"* ]]
 
   # update_panel_wizard: identical script still prompts y when singbox-plus has a newer release
-  printf '#!/bin/bash\nVERSION="2026.12.31.2"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
+  printf '#!/bin/bash\nVERSION="2026.12.31.3"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
   unset SCRIPT_URL SINGBOX_PLUS_VERSION
   curl(){
     local output=""
@@ -202,9 +203,9 @@ FAKE
     done
     [ -n "$output" ] || return 1
     case "$1" in
-      */installer-latest/install-singbox.sh)
+      */singbox-plus-v*/install-singbox.sh)
         cp "$INSTALLER_FILE" "$output" ;;
-      */installer-latest/install-singbox.sh.sha256)
+      */singbox-plus-v*/SHA256SUMS)
         (cd "$(dirname "$output")" && sha256sum install-singbox.sh) > "$output" ;;
       *) return 1 ;;
     esac

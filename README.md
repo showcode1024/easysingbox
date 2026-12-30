@@ -31,7 +31,7 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/ea
 
 ### 3. 更新面板与旧版保护
 
-- `sb` → `11) sing-box 管理` → `6) 更新面板` 默认从滚动 Release `installer-latest` 下载 `install-singbox.sh` 和 `install-singbox.sh.sha256` 校验更新，改脚本无需重新编译 Go 二进制（`.github/workflows/publish-installer.yml` 在 `main` 变更脚本后自动发布）；升级过程仅在有新版 `singbox-plus-v*` Release 或现有二进制缺少必需命令时才下载更新 `singbox-plus`。自定义 `SCRIPT_URL` 时，仍需在该 URL 后加 `.sha256` 提供校验文件。
+- `sb` → `11) sing-box 管理` → `6) 更新面板` 默认从最新的 `singbox-plus-v*` Release 下载 `install-singbox.sh` 与 `SHA256SUMS` 校验更新，与 `singbox-plus` / `center-panel` 同源同版本发布。自定义 `SCRIPT_URL` 时，仍需在该 URL 后加 `.sha256` 提供校验文件。
 - 从旧版更新脚本首次切换时，可下载上方新版脚本，使用 `bash install-singbox.sh upgrade` 更新已有的 `sb.json` 部署。备份位于 `/etc/sing-box/backups/`，保留最近 3 份。
 - 只有 `config.json` 或 Agent 配置而缺少 `sb.json` 时，脚本会备份并停止，避免覆盖已有配置。
 
@@ -69,7 +69,7 @@ sb
 
 ```text
 ==============================
- sing-box 管理面板  v2026.12.31.2
+ sing-box 管理面板  v2026.12.31.3
 ==============================
 1)  查看节点直链
 2)  查看 Clash YAML

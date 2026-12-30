@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.31.2"
+VERSION="2026.12.31.3"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.2}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.3}"
 
 MIN_NODE_PORT=10000
 DEFAULT_NODE_PORT=41454
@@ -1900,14 +1900,23 @@ script_version_of() {
 update_panel_wizard() {
   need_state
   step "更新面板"
-  local url="${SCRIPT_URL:-https://github.com/${SINGBOX_PLUS_REPO}/releases/download/installer-latest/${INSTALLER_NAME}}"
-  local sums_url="${url}.sha256" wd tmp sums expect actual new_ver confirm_prompt confirm_default cur_plus="" latest_plus=""
+  local url sums_url wd tmp sums expect actual new_ver confirm_prompt confirm_default cur_plus="" latest_plus="" base
+  if [ -n "${SCRIPT_URL:-}" ]; then
+    url="$SCRIPT_URL"
+    sums_url="${url}.sha256"
+  else
+    latest_plus="${SINGBOX_PLUS_VERSION:-$(get_latest_singbox_plus_version || true)}"
+    valid_version "$latest_plus" || die "无法获取最新 Release 版本号。"
+    base="https://github.com/${SINGBOX_PLUS_REPO}/releases/download/singbox-plus-v${latest_plus}"
+    url="${base}/${INSTALLER_NAME}"
+    sums_url="${base}/SHA256SUMS"
+  fi
   info "当前面板版本：${VERSION}"
   info "下载地址：${url}"
   wd="$(new_work_dir)" || return 1
   TEMP_DIRS+=("$wd")
   tmp="${wd}/${INSTALLER_NAME}"
-  sums="${wd}/${INSTALLER_NAME}.sha256"
+  sums="${wd}/SHA256SUMS"
   curl --proto '=https' --tlsv1.2 -fsSL --max-time 30 -o "$tmp" "$url" || die "下载失败。"
   curl --proto '=https' --tlsv1.2 -fsSL --max-time 15 -o "$sums" "$sums_url" || die "无法下载校验文件，已拒绝覆盖。"
   if [ -n "${SCRIPT_URL:-}" ]; then
@@ -1926,7 +1935,9 @@ update_panel_wizard() {
   info "最新面板版本：${new_ver:-未标注版本号}"
   if [ -f "$INSTALLER_FILE" ] && cmp -s "$tmp" "$INSTALLER_FILE"; then
     cur_plus="$(singbox_plus_current_version)"
-    latest_plus="${SINGBOX_PLUS_VERSION:-$(get_latest_singbox_plus_version || true)}"
+    if [ -z "$latest_plus" ]; then
+      latest_plus="${SINGBOX_PLUS_VERSION:-$(get_latest_singbox_plus_version || true)}"
+    fi
     if valid_version "$latest_plus" && [ "$cur_plus" != "$latest_plus" ]; then
       info "脚本已是最新，但检测到 singbox-plus 有新版：v${cur_plus:-未知} -> v${latest_plus}"
       confirm_prompt="确认更新 singbox-plus？输入 y: "
