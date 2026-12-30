@@ -12,9 +12,9 @@ trap 'rm -rf -- "$root"' EXIT
   ensure_singbox_user(){ touch "$root/user"; }
   ensure_dirs
   test -f "$root/user"
-  echo old > "$LEGACY_STATE"
+  echo '{}' > "$CONFIG_FILE"
   if backup_upgrade; then exit 1; fi
-  cmp "$LEGACY_STATE" "$UPGRADE_BACKUP/$LEGACY_STATE"
+  cmp "$CONFIG_FILE" "$UPGRADE_BACKUP/$CONFIG_FILE"
   test ! -f "$STATE_FILE"
 
   mkdir -p "$(dirname "$SINGBOX_PLUS_BIN")"
@@ -24,12 +24,29 @@ trap 'rm -rf -- "$root"' EXIT
   cat > "$SINGBOX_PLUS_BIN" <<'FAKE'
 #!/bin/bash
 case "$1" in
-  --help) printf '  state node-add-batch ...\n  config ...\n';;
-  version) echo 'singbox-plus 0.2.0';;
+  --help) printf '  state node-add-batch ...\n  state node-edit --index N --random-short-id --random-tuic-pass --random-ss2022-key --random-psk\n  config ...\n';;
+  version) echo 'singbox-plus 2026.12.31.2';;
   state) printf '%s\n' "$@" > "$TEST_ROOT/args";;
 esac
 FAKE
   singbox_plus_works
+  # Old binary missing new node-edit flags must fail singbox_plus_works.
+  cat > "$SINGBOX_PLUS_BIN" <<'OLD'
+#!/bin/bash
+case "$1" in
+  --help) printf '  state node-add-batch ...\n  config ...\n';;
+  version) echo 'singbox-plus 2026.12.31.1';;
+esac
+OLD
+  if singbox_plus_works; then exit 1; fi
+  cat > "$SINGBOX_PLUS_BIN" <<'FAKE'
+#!/bin/bash
+case "$1" in
+  --help) printf '  state node-add-batch ...\n  state node-edit --index N --random-short-id --random-tuic-pass --random-ss2022-key --random-psk\n  config ...\n';;
+  version) echo 'singbox-plus 2026.12.31.2';;
+  state) printf '%s\n' "$@" > "$TEST_ROOT/args";;
+esac
+FAKE
   domain_list_add blocked_domains block <<<'example.org,*.example.net'
   printf '%s\n' state domain-add --state "$STATE_FILE" --list block -- example.org '*.example.net' | cmp - "$root/args"
 
@@ -74,8 +91,6 @@ FAKE
   detect_location(){ echo 'JP|JP|Tokyo'; }
   state_cli(){ echo "state $*" >> "$root/calls"; }
   config_cli(){ echo "config $*" >> "$root/calls"; }
-  # Legacy singbox-plus without --defaults must omit --defaults even with -y.
-  singbox_plus_supports(){ return 1; }
   install_wizard
   grep -q '^state init --defaults .* --sni www\.yahoo\.co\.jp$' "$root/calls"
   test "$(default_sni_for_country JP)" = "www.yahoo.co.jp"
@@ -87,11 +102,6 @@ FAKE
   test "$(default_sni_for_country DE)" = "www.python.org"
   test "$(default_sni_for_country '')" = "www.python.org"
   test "$(grep -E '^state node-add|^config apply' "$root/calls")" = 'state node-add-batch vless=20001 tuic=20001 ss2022=20002 snell=20003'
-  # New singbox-plus advertising --defaults passes --defaults when -y is set.
-  singbox_plus_supports(){ return 0; }
-  : > "$root/calls"
-  install_wizard
-  test "$(grep -E '^state node-add|^config apply' "$root/calls")" = 'state node-add-batch --defaults vless=20001 tuic=20001 ss2022=20002 snell=20003'
   CLI_YES=0
   : > "$root/calls"
   install_wizard
@@ -101,37 +111,22 @@ FAKE
   install_wizard
   test "$(grep -E '^state node-add|^config apply' "$root/calls")" = 'config apply'
 
-  # add_node_wizard: unified 1) default (Enter) / 2) random menu for all 4 protocols.
-  if command -v jq >/dev/null 2>&1; then
-    mkdir -p "$CONFIG_DIR"
-    printf '{"snell_psk":"fe9b60649f5a77ef455895c205f5858d"}\n' > "$STATE_FILE"
-    ask_free_port(){ echo 20004; }
-    singbox_plus_supports(){ return 0; }
-    : > "$root/calls"
-    add_node_wizard <<< $'1\nn\n\n'
-    grep -Fxq 'state node-add --type vless --port 20004' "$root/calls"
-    : > "$root/calls"
-    add_node_wizard <<< $'1\nn\n2\n'
-    grep -Fxq 'state node-add --type vless --port 20004 --random-key' "$root/calls"
-    : > "$root/calls"
-    add_node_wizard <<< $'2\nn\n1\n'
-    grep -Fxq 'state node-add --type tuic --port 20004' "$root/calls"
-    : > "$root/calls"
-    add_node_wizard <<< $'2\nn\n2\n'
-    grep -Fxq 'state node-add --type tuic --port 20004 --random-key' "$root/calls"
-    : > "$root/calls"
-    add_node_wizard <<< $'3\nn\n\n\n'
-    grep -Fxq 'state node-add --type ss2022 --port 20004 --block-cn' "$root/calls"
-    : > "$root/calls"
-    add_node_wizard <<< $'3\nn\n2\nn\n'
-    grep -Fxq 'state node-add --type ss2022 --port 20004 --random-key --block-cn=false' "$root/calls"
-    : > "$root/calls"
-    add_node_wizard <<< $'4\nn\n\n'
-    grep -Fxq 'state node-add --type snell --port 20004 --psk fe9b60649f5a77ef455895c205f5858d' "$root/calls"
-    : > "$root/calls"
-    add_node_wizard <<< $'4\nn\n2\n'
-    grep -Fxq 'state node-add --type snell --port 20004 --random-key' "$root/calls"
-  fi
+  # add_node_wizard: always uses default keys, and SS-2022 always blocks CN with no prompt.
+  mkdir -p "$CONFIG_DIR"
+  echo '{}' > "$STATE_FILE"
+  ask_free_port(){ echo 20004; }
+  : > "$root/calls"
+  add_node_wizard <<< $'1\nn\n'
+  grep -Fxq 'state node-add --type vless --port 20004' "$root/calls"
+  : > "$root/calls"
+  add_node_wizard <<< $'2\nn\n'
+  grep -Fxq 'state node-add --type tuic --port 20004' "$root/calls"
+  : > "$root/calls"
+  add_node_wizard <<< $'3\nn\n'
+  grep -Fxq 'state node-add --type ss2022 --port 20004 --block-cn' "$root/calls"
+  : > "$root/calls"
+  add_node_wizard <<< $'4\nn\n'
+  grep -Fxq 'state node-add --type snell --port 20004' "$root/calls"
 )
 
 # 4-part version detection, core/panel update prompts, and Rule Set format auto-detection.
@@ -197,7 +192,7 @@ FAKE
   [[ "$out" == *"当前 sing-box 版本：v1.14.3.1，最新版本：v1.14.4"* && "$out" != *"当前已是最新版本"* ]]
 
   # update_panel_wizard: identical script still prompts y when singbox-plus has a newer release
-  printf '#!/bin/bash\nVERSION="2026.12.31.1"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
+  printf '#!/bin/bash\nVERSION="2026.12.31.2"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
   unset SCRIPT_URL SINGBOX_PLUS_VERSION
   curl(){
     local output=""
@@ -250,6 +245,15 @@ FAKE
   test "$(ask_free_port tcp <<< $'\n')" = "41455"
   grep -Fxq 'state next-port --start 41454 --proto tcp' "$root/port-calls"
   grep -Fxq 'state check-port --port 41455 --proto tcp' "$root/port-calls"
+
+  # Single-user host exports full info (including forward nodes) without --user.
+  if command -v jq >/dev/null 2>&1; then
+    mkdir -p "$CONFIG_DIR"
+    printf '{"users":[{"name":"myself"}]}\n' > "$STATE_FILE"
+    config_cli(){ echo "config $*" > "$root/export-call"; }
+    show_info
+    grep -Fxq "config info --state $STATE_FILE" "$root/export-call"
+  fi
 
   # failover_configured fallback when STATE_FILE is absent
   rm -f "$STATE_FILE"

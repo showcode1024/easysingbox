@@ -593,7 +593,7 @@ func TestLandingEditRenameOnly(t *testing.T) {
 	}
 }
 
-func TestNodeAddBatchUseDefaultPSK(t *testing.T) {
+func TestNodeAddBatchDefaultPSK(t *testing.T) {
 	ctx := context.Background()
 	ops, _ := newTestStateOps(t)
 	stInit, err := ops.Init(ctx, InitOptions{Defaults: true, ServerIP: "203.0.113.10"})
@@ -606,11 +606,11 @@ func TestNodeAddBatchUseDefaultPSK(t *testing.T) {
 	}
 
 	added, err := ops.NodeAddBatch(ctx, []NodeAddOptions{
-		{Type: "vless", Port: 20001, UseDefaultPSK: true},
-		{Type: "snell", Port: 20002, UseDefaultPSK: true},
+		{Type: "vless", Port: 20001},
+		{Type: "snell", Port: 20002},
 	})
 	if err != nil {
-		t.Fatalf("NodeAddBatch(UseDefaultPSK): %v", err)
+		t.Fatalf("NodeAddBatch: %v", err)
 	}
 	if str(added[1], "psk") != presetPSK {
 		t.Fatalf("batch snell PSK = %q, want preset %q", str(added[1], "psk"), presetPSK)
@@ -823,6 +823,105 @@ func TestNodeAddRandomKeyAllProtocols(t *testing.T) {
 	for _, want := range []string{str(added[0], "public_key"), str(added[0], "short_id"), str(added[1], "tuic_pass"), str(added[2], "ss2022_pass"), str(added[3], "psk")} {
 		if !strings.Contains(string(info), want) || !strings.Contains(string(yaml), want) {
 			t.Fatalf("export missing random value %q", want)
+		}
+	}
+}
+
+func TestNodeEditCredentialsRandomAndManual(t *testing.T) {
+	ctx := context.Background()
+	ops, _ := newTestStateOps(t)
+	stInit, err := ops.Init(ctx, InitOptions{Defaults: true, ServerIP: "203.0.113.10", Country: "JP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.NodeAddBatch(ctx, []NodeAddOptions{
+		{Type: "vless", Port: 20001},
+		{Type: "tuic", Port: 20002},
+		{Type: "ss2022", Port: 20003},
+		{Type: "snell", Port: 20004},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []NodeEditOptions{
+		{Index: 1, ShortID: "abc"},
+		{Index: 1, RandomTUICPass: true},
+		{Index: 1, RandomSS2022Key: true},
+		{Index: 1, RandomPSK: true},
+		{Index: 2, RandomShortID: true},
+		{Index: 2, TUICPass: "short"},
+		{Index: 3, RandomTUICPass: true},
+		{Index: 3, SS2022Key: "bad"},
+		{Index: 4, RandomSS2022Key: true},
+		{Index: 4, PSK: "short"},
+	} {
+		if err := ops.NodeEdit(ctx, bad); err == nil {
+			t.Fatalf("accepted invalid NodeEdit: %+v", bad)
+		}
+	}
+	// Randomize all 4 protocols.
+	for _, edit := range []NodeEditOptions{
+		{Index: 1, RandomShortID: true},
+		{Index: 2, RandomTUICPass: true},
+		{Index: 3, RandomSS2022Key: true},
+		{Index: 4, RandomPSK: true},
+	} {
+		if err := ops.NodeEdit(ctx, edit); err != nil {
+			t.Fatalf("NodeEdit random: %v", err)
+		}
+	}
+	st, err := ops.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := records(st, "nodes")
+	if str(nodes[0], "short_id") == "" || str(nodes[0], "short_id") == str(stInit, "short_id") {
+		t.Fatalf("expected randomized vless short_id: %+v", nodes[0])
+	}
+	if str(nodes[1], "tuic_pass") == "" || str(nodes[1], "tuic_pass") == str(stInit, "tuic_pass") {
+		t.Fatalf("expected randomized tuic_pass: %+v", nodes[1])
+	}
+	if str(nodes[2], "ss2022_pass") == "" || str(nodes[2], "ss2022_pass") == str(stInit, "ss2022_pass") {
+		t.Fatalf("expected randomized ss2022_pass: %+v", nodes[2])
+	}
+	if str(nodes[3], "psk") == "" || str(nodes[3], "psk") == str(stInit, "snell_psk") {
+		t.Fatalf("expected randomized snell psk: %+v", nodes[3])
+	}
+	// Manual overrides.
+	const (
+		customSS  = "AQEBAQEBAQEBAQEBAQEBAQ=="
+		customPSK = "11223344556677889900aabbccddeeff"
+	)
+	for _, edit := range []NodeEditOptions{
+		{Index: 1, ShortID: "AABB1122"},
+		{Index: 2, TUICPass: "Custom_Pass-01"},
+		{Index: 3, SS2022Key: customSS},
+		{Index: 4, PSK: customPSK},
+	} {
+		if err := ops.NodeEdit(ctx, edit); err != nil {
+			t.Fatalf("NodeEdit manual: %v", err)
+		}
+	}
+	st, err = ops.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes = records(st, "nodes")
+	if nodes[0]["short_id"] != "aabb1122" || nodes[1]["tuic_pass"] != "Custom_Pass-01" ||
+		nodes[2]["ss2022_pass"] != customSS || nodes[3]["psk"] != customPSK {
+		t.Fatalf("manual edit mismatch: %+v", nodes)
+	}
+	adv, err := inventory.Inbounds(st)
+	if err != nil || adv[0].ShortID != "aabb1122" || adv[1].TUICPass != "Custom_Pass-01" ||
+		adv[2].ServerKey != customSS || adv[3].PSK != customPSK {
+		t.Fatalf("inventory mismatch after edit: %v %+v", err, adv)
+	}
+	info, yaml, err := Export(st, ops.manager().Paths, "myself")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"aabb1122", "Custom_Pass-01", customSS, customPSK} {
+		if !strings.Contains(string(info), want) || !strings.Contains(string(yaml), want) {
+			t.Fatalf("export missing %q", want)
 		}
 	}
 }

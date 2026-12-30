@@ -49,8 +49,8 @@ func TestRunSubcommands(t *testing.T) {
 	if code := run([]string{"state", "landing-edit", "--index", "1", "--display", "   "}); code != 2 {
 		t.Fatalf("state landing-edit with blank --display exit = %d, want 2", code)
 	}
-	if code := run([]string{"state", "node-add-batch", "--defaults", "badspec"}); code != 1 {
-		t.Fatalf("state node-add-batch --defaults badspec exit = %d, want 1 (flag accepted)", code)
+	if code := run([]string{"state", "node-add-batch", "badspec"}); code != 1 {
+		t.Fatalf("state node-add-batch badspec exit = %d, want 1", code)
 	}
 	var help bytes.Buffer
 	printUsage(&help)
@@ -62,6 +62,14 @@ func TestRunSubcommands(t *testing.T) {
 		`state node-add .*--sni`,
 		`state node-add .*--ss2022-key`,
 		`state node-add .*--block-cn=true\|false`,
+		`state node-edit .*--short-id`,
+		`state node-edit .*--random-short-id`,
+		`state node-edit .*--tuic-pass`,
+		`state node-edit .*--random-tuic-pass`,
+		`state node-edit .*--ss2022-key`,
+		`state node-edit .*--random-ss2022-key`,
+		`state node-edit .*--psk`,
+		`state node-edit .*--random-psk`,
 	} {
 		if !regexp.MustCompile(pat).Match(help.Bytes()) {
 			t.Fatalf("--help missing capability pattern %q:\n%s", pat, help.String())

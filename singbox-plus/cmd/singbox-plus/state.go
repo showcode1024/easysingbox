@@ -156,7 +156,6 @@ func runState(args []string) int {
 		fmt.Println(p)
 		return 0
 	case "node-add-batch":
-		useDefaults := fs.Bool("defaults", false, "use installation default Snell PSK")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -167,7 +166,7 @@ func runState(args []string) int {
 			if err != nil {
 				return fail(fmt.Errorf("节点参数应为 协议=端口: %s", arg))
 			}
-			batch = append(batch, config.NodeAddOptions{Type: kind, Port: port, UseDefaultPSK: *useDefaults})
+			batch = append(batch, config.NodeAddOptions{Type: kind, Port: port})
 		}
 		if _, err := ops().NodeAddBatch(ctx, batch); err != nil {
 			return fail(err)
@@ -217,8 +216,14 @@ func runState(args []string) int {
 		fs.StringVar(&o.Target, "target", "", "forward destination IP or host")
 		fs.IntVar(&o.TargetPort, "target-port", 0, "forward destination port")
 		fs.StringVar(&o.SNI, "sni", "", "new SNI")
+		fs.StringVar(&o.ShortID, "short-id", "", "new Reality short_id (vless)")
+		fs.BoolVar(&o.RandomShortID, "random-short-id", false, "generate random Reality short_id (vless)")
+		fs.StringVar(&o.TUICPass, "tuic-pass", "", "new TUIC password (tuic)")
+		fs.BoolVar(&o.RandomTUICPass, "random-tuic-pass", false, "generate random TUIC password (tuic)")
 		fs.StringVar(&o.PSK, "psk", "", "new snell PSK")
+		fs.BoolVar(&o.RandomPSK, "random-psk", false, "generate random snell PSK")
 		fs.StringVar(&o.SS2022Key, "ss2022-key", "", "new SS-2022 server key")
+		fs.BoolVar(&o.RandomSS2022Key, "random-ss2022-key", false, "generate random SS-2022 server key")
 		fs.StringVar(&o.Outbound, "outbound", "", "direct|landing")
 		fs.StringVar(&o.Landing, "landing", "", "primary landing id")
 		fs.StringVar(&o.Backup, "backup", "", "backup landing id or none")

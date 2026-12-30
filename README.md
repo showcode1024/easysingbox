@@ -27,13 +27,13 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/ea
 
 同时指定多个协议时，脚本会一次性校验并应用全部节点。端口冲突时，本批次不会添加任何节点。
 
-在 `sb` 中，「添加节点」支持 `1) VLESS Reality`、`2) TUIC v5`、`3) SS-2022`、`4) Snell v6` 以及 `5) 端口转发`（默认 `tcp+udp`，仅本机管理，不进入中控和订阅，入站流量可在 `8) 流量统计` 查看）。「修改节点」改为按选项逐项修改，可连续修改多项后输入 `0` 返回。修改 VLESS 或 TUIC 的 SNI、SS-2022 服务端密钥只影响所选节点，未单独设置的节点继续沿用全局默认值。修改端口或切换直出与中转时，自动生成的标签会同步更新，手动改名后保留自定义名称。主备落地可输入序号、ID 或 `new` 新建。刷新展示地址时，填写域名或地区探测失败会保留原有地区。
+在 `sb` 中，「添加节点」支持 `1) VLESS Reality`、`2) TUIC v5`、`3) SS-2022`、`4) Snell v6` 以及 `5) 端口转发`（默认 `tcp+udp`，仅本机管理，不进入中控和订阅，入站流量可在 `8) 流量统计` 查看），默认端口从 `41454` 起查并自动跳过已占用端口；添加代理节点统一使用 `sb.json` 默认密钥，`SS-2022` 默认拒绝 CN 源 IP。「修改节点」按选项逐项修改，可连续修改多项后输入 `0` 返回：`VLESS` 可改 `ShortID`、`TUIC v5` 可改 `Password`、`SS-2022` 可改服务端密钥、`Snell v6` 可改 `PSK`（均支持直接回车随机生成、手动输入覆盖、`0` 取消）。修改端口或切换直出与中转时，自动生成的标签会同步更新，手动改名后保留自定义名称。主备落地可输入序号、ID 或 `new` 新建。刷新展示地址时，填写域名或地区探测失败会保留原有地区。二级面板 `11) sing-box 管理` 新增 `8) BBR + fq`（打开查看状态并开启/关闭，支持多发行版与重启持久化；`卸载 sing-box` 为 `9)`）。
 
 ### 3. 更新面板与旧版保护
 
 - `sb` → `11) sing-box 管理` → `6) 更新面板` 默认从滚动 Release `installer-latest` 下载 `install-singbox.sh` 和 `install-singbox.sh.sha256` 校验更新，改脚本无需重新编译 Go 二进制（`.github/workflows/publish-installer.yml` 在 `main` 变更脚本后自动发布）；升级过程仅在有新版 `singbox-plus-v*` Release 或现有二进制缺少必需命令时才下载更新 `singbox-plus`。自定义 `SCRIPT_URL` 时，仍需在该 URL 后加 `.sha256` 提供校验文件。
 - 从旧版更新脚本首次切换时，可下载上方新版脚本，使用 `bash install-singbox.sh upgrade` 更新已有的 `sb.json` 部署。备份位于 `/etc/sing-box/backups/`，保留最近 3 份。
-- 只有 `ysq-state.db`、`state.db`、旧 Agent 配置或核心配置而缺少 `sb.json` 时，脚本会备份并停止。旧版 v1 请保留原部署，另行安装新版、重新接入并验证后再切换。
+- 只有 `config.json` 或 Agent 配置而缺少 `sb.json` 时，脚本会备份并停止，避免覆盖已有配置。
 
 ---
 
@@ -43,7 +43,7 @@ curl -Ls -o install-singbox.sh https://raw.githubusercontent.com/showcode1024/ea
 
 1. **`singbox-plus`**（节点端辅助工具，**不含 SQLite**）：
    - `wrap`：不可变分片日志轮转（4 MiB × 保留 2 个历史分片）；
-   - `stats` 默认输出原始 JSON，`stats --table` 按用户、入站、出站显示本次核心运行期间的流量。使用旧版二进制时，菜单保留 JSON 输出并隐藏改名选项。
+   - `stats` 默认输出原始 JSON，`stats --table` 按用户、入站、出站显示本次核心运行期间的流量。
    - `parse-landing`：落地分享链接（VLESS Reality / TUIC v5 / SOCKS5 / Shadowsocks）规范化解析；
    - `failover`：主备落地自动故障切换与回切；
    - `config`：`sb.json` 渲染、导出、`sing-box check` 校验、原子提交与 `.recovery` 回滚；
@@ -69,7 +69,7 @@ sb
 
 ```text
 ==============================
- sing-box 管理面板  v2026.12.31.1
+ sing-box 管理面板  v2026.12.31.2
 ==============================
 1)  查看节点直链
 2)  查看 Clash YAML

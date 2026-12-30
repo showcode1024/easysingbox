@@ -92,7 +92,6 @@ type NodeAddOptions struct {
 	PSK               string
 	RandomKey         bool  // generate fresh per-node key(s) instead of inheriting sb.json defaults
 	BlockCN           *bool // nil defaults to true for ss2022
-	UseDefaultPSK     bool  // 兼容旧参数；留空时默认使用 sb.json 中的 snell_psk
 }
 
 func nodeNameBase(st object, kind, outbound string) string {
@@ -371,9 +370,15 @@ type NodeEditOptions struct {
 	Proto      string // forward only: tcp|udp|tcp+udp
 	Target     string // forward only: destination IP or hostname
 	TargetPort int    // forward only: destination port (1..65535)
-	SNI        string
-	PSK        string
-	SS2022Key  string
+	SNI             string
+	ShortID         string
+	RandomShortID   bool
+	TUICPass        string
+	RandomTUICPass  bool
+	PSK             string
+	RandomPSK       bool
+	SS2022Key       string
+	RandomSS2022Key bool
 	Outbound   string
 	Landing    string
 	Backup     string // "none" clears backup landing
@@ -414,7 +419,7 @@ func (o StateOps) NodeEdit(ctx context.Context, opts NodeEditOptions) error {
 		node["name"], node["custom_name"] = name, true
 	}
 	if kind == "forward" {
-		if opts.SNI != "" || opts.PSK != "" || opts.SS2022Key != "" || opts.BlockCN != nil || opts.Outbound != "" || opts.Landing != "" || opts.Backup != "" {
+		if opts.SNI != "" || opts.ShortID != "" || opts.RandomShortID || opts.TUICPass != "" || opts.RandomTUICPass || opts.PSK != "" || opts.RandomPSK || opts.SS2022Key != "" || opts.RandomSS2022Key || opts.BlockCN != nil || opts.Outbound != "" || opts.Landing != "" || opts.Backup != "" {
 			return fmt.Errorf("纯转发节点不支持 SNI、密钥、落地或禁 CN 选项")
 		}
 		netProto := nodeNetwork(node)
@@ -473,20 +478,73 @@ func (o StateOps) NodeEdit(ctx context.Context, opts NodeEditOptions) error {
 		}
 		node["sni"] = opts.SNI
 	}
-	if opts.PSK != "" {
-		if kind != "snell" || !schema.IsValidSnellPSK(opts.PSK) {
-			return fmt.Errorf("Snell PSK 无效或节点不是 Snell")
+	if opts.ShortID != "" || opts.RandomShortID {
+		if kind != "vless" {
+			return fmt.Errorf("仅 VLESS 节点支持 Reality ShortID")
 		}
-		node["psk"] = opts.PSK
+		if opts.RandomShortID {
+			sid, err := randomHex(8)
+			if err != nil {
+				return err
+			}
+			node["short_id"] = sid
+		} else {
+			if !schema.IsValidRealityShortID(opts.ShortID) {
+				return fmt.Errorf("Reality ShortID 必须为 2-16 位偶数长度十六进制")
+			}
+			node["short_id"] = strings.ToLower(opts.ShortID)
+		}
 	}
-	if opts.SS2022Key != "" {
+	if opts.TUICPass != "" || opts.RandomTUICPass {
+		if kind != "tuic" {
+			return fmt.Errorf("仅 TUIC 节点支持 TUIC Password")
+		}
+		if opts.RandomTUICPass {
+			pass, err := randomHex(16)
+			if err != nil {
+				return err
+			}
+			node["tuic_pass"] = pass
+		} else {
+			if !schema.ValidateUserCred("tuic", opts.TUICPass) {
+				return fmt.Errorf("TUIC Password 格式无效")
+			}
+			node["tuic_pass"] = opts.TUICPass
+		}
+	}
+	if opts.PSK != "" || opts.RandomPSK {
+		if kind != "snell" {
+			return fmt.Errorf("仅 Snell 节点支持 Snell PSK")
+		}
+		if opts.RandomPSK {
+			psk, err := randomSnellKey()
+			if err != nil {
+				return err
+			}
+			node["psk"] = psk
+		} else {
+			if !schema.IsValidSnellPSK(opts.PSK) {
+				return fmt.Errorf("Snell PSK 无效")
+			}
+			node["psk"] = opts.PSK
+		}
+	}
+	if opts.SS2022Key != "" || opts.RandomSS2022Key {
 		if kind != "ss2022" {
 			return fmt.Errorf("仅 SS-2022 节点支持 SS-2022 服务端密钥")
 		}
-		if !schema.IsValidSS2022Pass(opts.SS2022Key) {
-			return fmt.Errorf("SS-2022 服务端密钥无效")
+		if opts.RandomSS2022Key {
+			key, err := randomSS2022Key()
+			if err != nil {
+				return err
+			}
+			node["ss2022_pass"] = key
+		} else {
+			if !schema.IsValidSS2022Pass(opts.SS2022Key) {
+				return fmt.Errorf("SS-2022 服务端密钥无效")
+			}
+			node["ss2022_pass"] = opts.SS2022Key
 		}
-		node["ss2022_pass"] = opts.SS2022Key
 	}
 	if opts.BlockCN != nil {
 		if kind != "ss2022" {

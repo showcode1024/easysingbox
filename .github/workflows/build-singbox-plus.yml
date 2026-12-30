@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 2026.12.31.1; required when publish=true)'
+        description: 'Release version (e.g. 2026.12.31.2; required when publish=true)'
         required: false
         default: ''
         type: string

@@ -71,7 +71,7 @@ trap 'rm -rf -- "$root"' EXIT
   }
   sync_failover_service(){ :; }
   create_landing_inline(){ echo landing_new; }
-  add_node_wizard <<< $'1\n\ny\n2\n1\n'
+  add_node_wizard <<< $'1\n\ny\n2\n1'
   grep -q -- '--landing landing_b --backup landing_a' "$root/action"
   modify_node_wizard <<< $'1\n3\n2\nlanding_b\nnew\n0' || test $? -eq "$CANCEL_RC"
   grep -q -- '--outbound landing --landing landing_b --backup landing_new' "$root/action"
@@ -96,19 +96,16 @@ trap 'rm -rf -- "$root"' EXIT
   detect_location(){ echo 'JP|🇯🇵|日本'; }
   refresh_ip_wizard <<< $'2\n2001:db8::1'
   grep -q -- '--country JP --flag 🇯🇵 --loc 日本' "$root/action"
-  # New flags are only passed when the installed binary advertises them.
+  # stats always uses --table --state.
   ensure_singbox_plus(){ :; }
   SINGBOX_PLUS_BIN=fake_plus
   fake_plus(){
-    if [ "$1" = --help ]; then echo "${features:-legacy}"; else echo "$*"; fi
+    echo "$*"
   }
-  test "$(show_traffic_stats)" = stats
-  features='stats [--table]  state node-edit --index N [--name NAME]'
   test "$(show_traffic_stats)" = "stats --table --state $STATE_FILE"
-  modify_node_wizard <<< $'1\n4\n日本专线\n0' || test $? -eq "$CANCEL_RC"
+  modify_node_wizard <<< $'1\n5\n日本专线\n0' || test $? -eq "$CANCEL_RC"
   grep -q -- '--name 日本专线' "$root/action"
   # Forward node menu: default tcp+udp with no protocol prompt, and option-based edit.
-  features='state node-add --type forward --port P --target HOST --target-port TP  state node-edit --index N [--name NAME]'
   rm -f "$root/action"
   add_node_wizard <<< $'5\n\n198.51.100.8\n443'
   grep -Fxq 'node-add --type forward --port 10000 --target 198.51.100.8 --target-port 443' "$root/action"
@@ -142,7 +139,7 @@ trap 'rm -rf -- "$root"' EXIT
   SINGBOX_PLUS_BIN=fake_plus
   fake_plus(){
     if [ "$1" = --help ]; then
-      echo "${plus_help:-state landing-edit --index N [--json-stdin] [--display NAME]}"
+      echo "state landing-edit --index N [--json-stdin] [--display NAME]"
     elif [ "$1" = parse-landing ]; then
       local payload
       payload="$(cat)"
@@ -193,12 +190,6 @@ trap 'rm -rf -- "$root"' EXIT
   out="$(landing_pool_menu <<< $'2\n1\n\n香港节点\n\n0')"
   [[ "$out" == *"落地节点已修改"* ]]
   grep -Fxq 'landing-edit --index 1 --display 香港节点' "$root/action"
-
-  rm -f "$root/stdin-payload"
-  out="$(plus_help='legacy' landing_pool_menu <<< $'2\n1\n\n兼容改名\n\n0')"
-  [[ "$out" == *"落地节点已修改"* ]]
-  grep -Fxq 'landing-edit --index 1 --json-stdin --display 兼容改名' "$root/action"
-  jq -e '.id == "landing_a"' "$root/stdin-payload" >/dev/null
 
   out="$(landing_pool_menu <<< $'3\n1\n\n0')"
   [[ "$out" == *"落地节点已删除"* ]]

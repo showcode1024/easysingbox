@@ -72,9 +72,9 @@ Commands:
   failover [opts] | <config> <status>     Run primary/backup landing failover monitor
   config [normalize|render|info|yaml|write|apply|recover|restart]  Render or apply local state
   state <subcommand> [flags]              Manage sb.json (init/validate/list/CRUD/set-ip)
-  state node-add-batch [--defaults] type=port ...  Add direct nodes and apply once
+  state node-add-batch type=port ...  Add direct nodes and apply once
   state node-add --type T --port P [--random-key] [--sni SNI] [--private-key KEY] [--short-id SID] [--ss2022-key KEY] [--block-cn=true|false] [--target HOST --target-port TP]
-  state node-edit --index N [--name NAME] [--target HOST] [--target-port TP]
+  state node-edit --index N [--name NAME] [--short-id SID|--random-short-id] [--tuic-pass PASS|--random-tuic-pass] [--ss2022-key KEY|--random-ss2022-key] [--psk PSK|--random-psk] [--target HOST] [--target-port TP]
   state landing-edit --index N [--json-stdin] [--display NAME]  Edit or rename a landing
   agent [opts] <subcommand> [sub-flags]   Run or manage the HTTPS center node agent
 

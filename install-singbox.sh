@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.31.1"
+VERSION="2026.12.31.2"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.1}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.2}"
 
 MIN_NODE_PORT=10000
 DEFAULT_NODE_PORT=41454
@@ -41,8 +41,6 @@ SINGBOX_PLUS_BIN="${TEST_ROOT}/usr/local/libexec/singbox-plus"
 CONFIG_DIR="${TEST_ROOT}/etc/sing-box"
 CONFIG_FILE="${TEST_ROOT}/etc/sing-box/config.json"
 STATE_FILE="${TEST_ROOT}/etc/sing-box/sb.json"
-LEGACY_STATE="$CONFIG_DIR/ysq-state.db"
-LEGACY_AGENT="${TEST_ROOT}/etc/ysq-agent/config.json"
 CERT_DIR="${TEST_ROOT}/etc/sing-box/cert"
 LOG_FILE="${TEST_ROOT}/var/log/sing-box/sing-box.log"
 INFO_FILE="${TEST_ROOT}/root/singbox-node-info.txt"
@@ -322,11 +320,9 @@ singbox_plus_works() {
   local help
   [ -x "$bin" ] && "$bin" version >/dev/null 2>&1 || return 1
   help="$("$bin" --help 2>/dev/null)" || return 1
-  [[ "$help" == *"  state node-add-batch "* && "$help" == *"  config "* ]]
-}
-
-singbox_plus_supports() {
-  "$SINGBOX_PLUS_BIN" --help 2>/dev/null | grep -qE -- "$1"
+  [[ "$help" == *"  state node-add-batch "* && "$help" == *"  config "* \
+    && "$help" == *"--random-short-id"* && "$help" == *"--random-tuic-pass"* \
+    && "$help" == *"--random-ss2022-key"* && "$help" == *"--random-psk"* ]]
 }
 
 singbox_plus_current_version() {
@@ -886,10 +882,6 @@ default_sni_for_country() {
 # -------------------------
 # 备份 / 下载 / 快捷入口
 # -------------------------
-legacy_present() {
-  [ -f "$LEGACY_STATE" ] || [ -f "$CONFIG_DIR/state.db" ] || [ -f "$LEGACY_AGENT" ]
-}
-
 migrate_agent_service() {
   local content
   case "$SERVICE_MANAGER" in
@@ -913,7 +905,7 @@ migrate_agent_service() {
 }
 
 backup_upgrade() {
-  [ -f "$STATE_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ] || [ -f "$CONFIG_FILE" ] || legacy_present || return 0
+  [ -f "$STATE_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ] || [ -f "$CONFIG_FILE" ] || return 0
   local dir file active=0 rc=0
   local -a old_backups=()
   mkdir -p "$CONFIG_DIR/backups" && chmod 700 "$CONFIG_DIR/backups" || return 1
@@ -928,7 +920,7 @@ backup_upgrade() {
       [ -f "$src" ] || return 0
       mkdir -p "$dir$(dirname "$src")" && cp -p "$src" "$dir$src"
     }
-    for file in "$LEGACY_STATE" "$CONFIG_DIR/state.db" "$LEGACY_AGENT" "$AGENT_CONFIG_FILE" "$AGENT_DATA_DIR/state.json" "$CONFIG_FILE" "$STATE_FILE" "$CERT_DIR"/* "$INSTALLER_FILE" "$CORE_BIN_FILE" "$SINGBOX_PLUS_BIN" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE"; do
+    for file in "$AGENT_CONFIG_FILE" "$AGENT_DATA_DIR/state.json" "$CONFIG_FILE" "$STATE_FILE" "$CERT_DIR"/* "$INSTALLER_FILE" "$CORE_BIN_FILE" "$SINGBOX_PLUS_BIN" "$AGENT_SYSTEMD_FILE" "$AGENT_OPENRC_FILE" "$CORE_SYSTEMD_FILE" "$CORE_OPENRC_FILE"; do
       copy_backup "$file" || exit 1
     done
   ) || rc=1
@@ -944,8 +936,8 @@ backup_upgrade() {
   fi
   info "升级备份保存在 $dir"
   UPGRADE_BACKUP="$dir"
-  if [ ! -f "$STATE_FILE" ] && { legacy_present || [ -f "$CONFIG_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ]; }; then
-    err "已有配置但缺少 sb.json，已备份并停止，未覆盖原配置。旧版请单独部署并重新接入。"
+  if [ ! -f "$STATE_FILE" ] && { [ -f "$CONFIG_FILE" ] || [ -s "$AGENT_CONFIG_FILE" ]; }; then
+    err "已有配置但缺少 sb.json，已备份并停止，未覆盖原配置。"
     return 1
   fi
 }
@@ -1039,7 +1031,7 @@ resolve_landing_id() {
 add_node_wizard() {
   need_state
   step "添加节点"
-  local t_choice kind proto="tcp" port out_choice landing_id="" backup_id="" key_choice="" psk="" block_cn="" target="" target_port=""
+  local t_choice kind proto="tcp" port out_choice landing_id="" backup_id="" target="" target_port=""
   local -a flags=()
   echo "1) VLESS Reality"
   echo "2) TUIC v5"
@@ -1053,10 +1045,6 @@ add_node_wizard() {
   esac
   if [ "$kind" = "forward" ]; then
     ensure_singbox_plus || return 1
-    if ! singbox_plus_supports 'state node-add .*--target'; then
-      err "当前 singbox-plus 版本较旧，请先执行「更新面板」升级后再添加端口转发节点。"
-      return 1
-    fi
     port="$(ask_free_port "tcp+udp")" || return $?
     read_line "目标地址（IP 或域名，0 取消）: " target || return $?
     [ -n "$target" ] && [ "$target" != "0" ] || return "$CANCEL_RC"
@@ -1085,38 +1073,8 @@ add_node_wizard() {
     backup_id="$(resolve_landing_id "$backup_id")" || return $?
     [ -z "$backup_id" ] || flags+=(--backup "$backup_id")
   fi
-  echo "密钥:"
-  echo "1) 默认（直接回车）"
-  echo "2) 随机"
-  read_line "选择 [默认 1]: " key_choice || return $?
-  case "${key_choice:-1}" in
-    1)
-      if [ "$kind" = "snell" ]; then
-        psk="$(jq -r '.snell_psk // empty' "$STATE_FILE" 2>/dev/null || true)"
-        [ -z "$psk" ] || flags+=(--psk "$psk")
-      fi
-      ;;
-    2)
-      if ! singbox_plus_supports 'state node-add .*--random-key'; then
-        err "当前 singbox-plus 版本较旧，请先执行「更新面板」升级后再随机生成节点密钥。"
-        return 1
-      fi
-      flags+=(--random-key)
-      ;;
-    *)
-      err "密钥选项无效。"
-      return 1
-      ;;
-  esac
   if [ "$kind" = "ss2022" ]; then
-    read_line "是否拒绝 CN 源 IP？[Y/n]: " block_cn || return $?
-    if [[ "${block_cn,,}" =~ ^(n|no)$ ]]; then
-      if singbox_plus_supports 'state node-add .*--block-cn=true\|false'; then
-        flags+=(--block-cn=false)
-      fi
-    else
-      flags+=(--block-cn)
-    fi
+    flags+=(--block-cn)
   fi
   state_cli node-add "${flags[@]}" >/dev/null || return 1
   sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
@@ -1127,8 +1085,8 @@ modify_node_wizard() {
   need_state
   step "修改节点"
   local count idx node_type node_name node_port cur_out out_label cur_target cur_tport
-  local choice port sni ss_key psk out_choice lid bak cn_choice block_cn name
-  local opt_cn="" opt_name="" has_name=0
+  local choice port sni ss_key psk out_choice lid bak cn_choice block_cn name short_id tuic_pass
+  local opt_cn="" opt_name="" opt_sid="" opt_tpass="" next_opt=4
   local -a flags=()
   count="$(jq -r '(.nodes // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
   if [ "$count" -eq 0 ]; then
@@ -1142,7 +1100,6 @@ modify_node_wizard() {
     err "节点序号无效: $idx"
     return 1
   fi
-  if singbox_plus_supports 'state node-edit .*--name'; then has_name=1; fi
 
   while true; do
     node_name="$(jq -r --argjson i "$idx" '(.nodes // [])[$i-1].name // ""' "$STATE_FILE")"
@@ -1158,7 +1115,7 @@ modify_node_wizard() {
       echo "1) 端口"
       echo "2) 目标地址"
       echo "3) 目标端口"
-      [ "$has_name" = 1 ] && echo "4) 名称"
+      echo "4) 名称"
       echo "0) 返回"
       read_line "选择修改项: " choice || return "$CANCEL_RC"
       case "$choice" in
@@ -1183,7 +1140,6 @@ modify_node_wizard() {
           fi
           flags+=(--target-port "$cur_tport") ;;
         4)
-          [ "$has_name" = 1 ] || { warn "输入错误。"; continue; }
           read_line "新名称（0 取消）: " name || return "$CANCEL_RC"
           [ -n "$name" ] && [ "$name" != "0" ] || continue
           flags+=(--name "$name") ;;
@@ -1208,14 +1164,15 @@ modify_node_wizard() {
       echo "2) Snell PSK"
     fi
     echo "3) 出口与落地"
-    opt_cn=""; opt_name=""
-    if [[ "$node_type" == ss2022* ]]; then
-      opt_cn="4"
-      echo "4) 禁 CN"
-      [ "$has_name" = 1 ] && { opt_name="5"; echo "5) 名称"; }
-    else
-      [ "$has_name" = 1 ] && { opt_name="4"; echo "4) 名称"; }
+    opt_cn=""; opt_name=""; opt_sid=""; opt_tpass=""; next_opt=4
+    if [[ "$node_type" == vless* ]]; then
+      opt_sid="$next_opt"; echo "${next_opt}) ShortID"; next_opt=$((next_opt + 1))
+    elif [[ "$node_type" == tuic* ]]; then
+      opt_tpass="$next_opt"; echo "${next_opt}) Password"; next_opt=$((next_opt + 1))
+    elif [[ "$node_type" == ss2022* ]]; then
+      opt_cn="$next_opt"; echo "${next_opt}) 禁 CN"; next_opt=$((next_opt + 1))
     fi
+    opt_name="$next_opt"; echo "${next_opt}) 名称"
     echo "0) 返回"
     read_line "选择修改项: " choice || return "$CANCEL_RC"
     case "$choice" in
@@ -1233,13 +1190,21 @@ modify_node_wizard() {
           [ -n "$sni" ] && [ "$sni" != "0" ] || continue
           flags+=(--sni "$sni")
         elif [[ "$node_type" == ss2022* ]]; then
-          read_line "新 SS-2022 服务端密钥（0 取消）: " ss_key || return "$CANCEL_RC"
-          [ -n "$ss_key" ] && [ "$ss_key" != "0" ] || continue
-          flags+=(--ss2022-key "$ss_key")
+          read_line "新 SS-2022 服务端密钥（留空随机生成，0 取消）: " ss_key || return "$CANCEL_RC"
+          [ "$ss_key" != "0" ] || continue
+          if [ -z "$ss_key" ]; then
+            flags+=(--random-ss2022-key)
+          else
+            flags+=(--ss2022-key "$ss_key")
+          fi
         elif [[ "$node_type" == snell* ]]; then
-          read_line "新 Snell PSK（0 取消）: " psk || return "$CANCEL_RC"
-          [ -n "$psk" ] && [ "$psk" != "0" ] || continue
-          flags+=(--psk "$psk")
+          read_line "新 Snell PSK（留空随机生成，0 取消）: " psk || return "$CANCEL_RC"
+          [ "$psk" != "0" ] || continue
+          if [ -z "$psk" ]; then
+            flags+=(--random-psk)
+          else
+            flags+=(--psk "$psk")
+          fi
         else
           warn "输入错误。"; continue
         fi ;;
@@ -1273,7 +1238,23 @@ modify_node_wizard() {
         esac ;;
       0|"") return "$CANCEL_RC" ;;
       *)
-        if [ -n "$opt_cn" ] && [ "$choice" = "$opt_cn" ]; then
+        if [ -n "$opt_sid" ] && [ "$choice" = "$opt_sid" ]; then
+          read_line "新 Reality ShortID（留空随机生成，0 取消）: " short_id || return "$CANCEL_RC"
+          [ "$short_id" != "0" ] || continue
+          if [ -z "$short_id" ]; then
+            flags+=(--random-short-id)
+          else
+            flags+=(--short-id "$short_id")
+          fi
+        elif [ -n "$opt_tpass" ] && [ "$choice" = "$opt_tpass" ]; then
+          read_line "新 TUIC Password（留空随机生成，0 取消）: " tuic_pass || return "$CANCEL_RC"
+          [ "$tuic_pass" != "0" ] || continue
+          if [ -z "$tuic_pass" ]; then
+            flags+=(--random-tuic-pass)
+          else
+            flags+=(--tuic-pass "$tuic_pass")
+          fi
+        elif [ -n "$opt_cn" ] && [ "$choice" = "$opt_cn" ]; then
           read_line "1) 开启  2) 关闭  0) 取消: " cn_choice || return "$CANCEL_RC"
           case "$cn_choice" in
             1) block_cn=true ;; 2) block_cn=false ;; 0|"") continue ;; *) warn "输入错误。"; continue ;;
@@ -1308,14 +1289,11 @@ delete_node_wizard() {
 }
 
 landing_edit_action() {
-  local idx="$1" disp="$2" normalized="${3:-}" existing=""
+  local idx="$1" disp="$2" normalized="${3:-}"
   if [ -n "$normalized" ]; then
     printf '%s\n' "$normalized" | state_cli landing-edit --index "$idx" --json-stdin --display "$disp" || return 1
-  elif singbox_plus_supports 'state landing-edit .*--display'; then
-    state_cli landing-edit --index "$idx" --display "$disp" || return 1
   else
-    existing="$(jq -ce --argjson i "$idx" '(.landings // [])[$i-1]' "$STATE_FILE")" || return 1
-    printf '%s\n' "$existing" | state_cli landing-edit --index "$idx" --json-stdin --display "$disp" || return 1
+    state_cli landing-edit --index "$idx" --display "$disp" || return 1
   fi
   ok "落地节点已修改。"
 }
@@ -1515,19 +1493,14 @@ refresh_ip_wizard() {
 
 show_traffic_stats() {
   ensure_singbox_plus || return 1
-  if "$SINGBOX_PLUS_BIN" --help 2>/dev/null | grep -q 'stats .*--table'; then
-    "$SINGBOX_PLUS_BIN" stats --table --state "$STATE_FILE"
-  else
-    "$SINGBOX_PLUS_BIN" stats
-  fi
+  "$SINGBOX_PLUS_BIN" stats --table --state "$STATE_FILE"
 }
 
 pick_export_user() {
-  local kind="$1" count idx uname
+  local kind="$1" count idx
   count="$(jq -r '(.users // []) | length' "$STATE_FILE" 2>/dev/null || echo 0)"
   if [ "$count" -le 1 ]; then
-    uname="$(jq -r '(.users // [])[0].name // ""' "$STATE_FILE" 2>/dev/null || true)"
-    printf '%s\n' "$uname"
+    printf '\n'
     return 0
   fi
   state_cli list-users >&2
@@ -2423,11 +2396,7 @@ install_wizard() {
     nodes+=("$entry")
   done
   if [ "${#nodes[@]}" -gt 0 ]; then
-    local -a batch_flags=()
-    if [ "$CLI_YES" = 1 ] && singbox_plus_supports 'state node-add-batch .*--defaults'; then
-      batch_flags+=(--defaults)
-    fi
-    state_cli node-add-batch ${batch_flags[@]+"${batch_flags[@]}"} "${nodes[@]}" || die "批量添加节点失败。"
+    state_cli node-add-batch "${nodes[@]}" || die "批量添加节点失败。"
   else
     config_cli apply || die "首次应用配置失败。"
   fi
