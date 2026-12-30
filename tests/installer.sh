@@ -193,7 +193,7 @@ FAKE
   [[ "$out" == *"当前 sing-box 版本：v1.14.3.1，最新版本：v1.14.4"* && "$out" != *"当前已是最新版本"* ]]
 
   # update_panel_wizard: identical script still prompts y when singbox-plus has a newer release
-  printf '#!/bin/bash\nVERSION="2026.12.31.7"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
+  printf '#!/bin/bash\nVERSION="2026.12.31.8"\ntouch "$TEST_ROOT/panel-upgraded"\n' > "$INSTALLER_FILE"
   unset SCRIPT_URL SINGBOX_PLUS_VERSION
   curl(){
     local output=""
@@ -290,4 +290,35 @@ FAKE
   if start_pre; then exit 1; fi
   test "$command" = /bin/sh
   [[ "$command_args" == *"test -s $AGENT_CONFIG_FILE || exit 0;"* ]]
+)
+
+# Successful upgrade cleans up temporary/historical upgrade backups; failed upgrade preserves them.
+(
+  TEST_ROOT="$root/upgrade_cleanup" SOURCE_ONLY=1
+  source ./install-singbox.sh
+  SERVICE_MANAGER=test
+  mkdir -p "$CONFIG_DIR/backups/upgrade.old1" "$(dirname "$CORE_BIN_FILE")"
+  echo '{}' > "$STATE_FILE"
+  echo '{}' > "$CONFIG_FILE"
+  touch "$CONFIG_DIR/backups/upgrade.old1/old"
+  need_root(){ :; }
+  install_deps(){ :; }
+  prepare_releases(){ :; }
+  install_prepared_binaries(){ :; }
+  ensure_dirs(){ :; }
+  ensure_singbox_service(){ :; }
+  service_enable(){ :; }
+  sync_failover_service(){ :; }
+  save_self(){ :; }
+  install_panel_wrapper(){ :; }
+  config_cli(){ [ "$1" = "apply" ] && [ "${fail_apply:-0}" = 1 ] && return 1 || return 0; }
+
+  # Failure preserves the newly created backup.
+  if (fail_apply=1; upgrade_action) 2>/dev/null; then exit 1; fi
+  test "$(find "$CONFIG_DIR/backups" -maxdepth 1 -name 'upgrade.*' | wc -l)" -ge 2
+
+  # Success removes both the current backup and stale upgrade.* backups.
+  upgrade_action
+  test ! -e "$CONFIG_DIR/backups"
+  test -z "$UPGRADE_BACKUP"
 )

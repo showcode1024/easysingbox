@@ -42,6 +42,7 @@ conf="$root/etc/sing-box/config.json"
   test -n "$SINGBOX_PLUS_VERSION"
   upgrade_action
   test "$original" = "$(sha256sum "$STATE_FILE")"
+  test ! -e "$CONFIG_DIR/backups"
 )
 
 jq 'del(.routing_rule_sets,.nodes[].block_cn,.nodes[].backup_landing_id) | .nodes[].outbound_type="direct"' tests/fixtures/runtime.json > "$state"

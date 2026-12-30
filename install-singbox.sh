@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.31.7"
+VERSION="2026.12.31.8"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.7}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.8}"
 
 MIN_NODE_PORT=10000
 DEFAULT_NODE_PORT=41454
@@ -984,6 +984,12 @@ backup_upgrade() {
     err "已有配置但缺少 sb.json，已备份并停止，未覆盖原配置。"
     return 1
   fi
+}
+
+cleanup_upgrade_backups() {
+  rm -rf -- "$CONFIG_DIR/backups"/upgrade.* 2>/dev/null || true
+  rmdir "$CONFIG_DIR/backups" 2>/dev/null || true
+  UPGRADE_BACKUP=""
 }
 
 save_self() {
@@ -2632,6 +2638,7 @@ install_wizard() {
   sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
   save_self
   install_panel_wrapper
+  cleanup_upgrade_backups
   ok "安装完成！输入 sb 打开管理面板。"
 }
 
@@ -2651,6 +2658,7 @@ upgrade_action() {
   sync_failover_service || warn "singbox-failover 服务同步失败，请检查日志。"
   save_self
   install_panel_wrapper
+  cleanup_upgrade_backups
   ok "升级完成。"
 }
 
