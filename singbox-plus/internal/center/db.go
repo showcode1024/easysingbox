@@ -22,7 +22,7 @@ import (
 
 const (
 	// Version is the fallback for builds without an injected main.Version.
-	Version = "2026.12.31.5"
+	Version = "2026.12.31.6"
 
 	TrafficRetentionDays        = 180
 	DefaultActivityRetentionDay = 30

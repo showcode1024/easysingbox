@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.31.5"
+VERSION="2026.12.31.6"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.5}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.6}"
 
 MIN_NODE_PORT=10000
 DEFAULT_NODE_PORT=41454
@@ -1025,34 +1025,13 @@ ask_free_port() {
 }
 
 create_landing_inline() {
-  local raw disp normalized created id shown server
-  local s_host s_port s_user s_pass manual_json
-  read_line "粘贴落地分享链接 (vless:// tuic:// socks5:// ss://，输入 socks5 手动填写，0 取消): " raw || return $?
+  local raw="${1:-}" disp normalized created id shown server
+  if [ -z "$raw" ]; then
+    read_line "粘贴落地分享链接 (vless:// tuic:// socks5:// ss://，0 取消): " raw || return $?
+  fi
   [ -n "$raw" ] && [ "$raw" != "0" ] || return "$CANCEL_RC"
   ensure_singbox_plus || return 1
-  if [ "${raw,,}" = "socks5" ]; then
-    read_line "SOCKS5 地址（IP 或域名，0 取消）: " s_host || return $?
-    [ -n "$s_host" ] && [ "$s_host" != "0" ] || return "$CANCEL_RC"
-    read_line "SOCKS5 端口: " s_port || return $?
-    [ "$s_port" != "0" ] || return "$CANCEL_RC"
-    if ! [[ "$s_port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$s_port" -gt 65535 ]; then
-      err "SOCKS5 端口必须为 1-65535。"
-      return 1
-    fi
-    read_line "用户名（留空无认证）: " s_user || return $?
-    s_pass=""
-    if [ -n "$s_user" ]; then
-      read_line "密码（可留空）: " s_pass || return $?
-      manual_json="$(jq -nc --arg server "$s_host" --argjson port "$s_port" --arg user "$s_user" --arg pass "$s_pass" \
-        '{type:"socks",server:$server,port:$port,username:$user,password:$pass}')" || return 1
-    else
-      manual_json="$(jq -nc --arg server "$s_host" --argjson port "$s_port" \
-        '{type:"socks",server:$server,port:$port}')" || return 1
-    fi
-    normalized="$(printf '%s\n' "$manual_json" | "$SINGBOX_PLUS_BIN" parse-landing --json)" || return 1
-  else
-    normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)" || return 1
-  fi
+  normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)" || return 1
   read_line "落地显示名称（留空自动识别 IP 地区）: " disp || return $?
   if [ -z "$disp" ]; then
     server="$(jq -r '.server // empty' <<<"$normalized" 2>/dev/null || true)"
@@ -1072,14 +1051,22 @@ create_landing_inline() {
 }
 
 resolve_landing_id() {
-  local value="$1"
-  if [ "$value" = new ]; then
+  local value="$1" allow_none="${2:-0}"
+  if [ -z "$value" ]; then
+    printf '\n'
+    return 0
+  elif [ "${value,,}" = "new" ]; then
     create_landing_inline
+  elif [[ "$value" == *"://"* ]]; then
+    create_landing_inline "$value"
+  elif [ "$allow_none" = "1" ] && [ "${value,,}" = "none" ]; then
+    printf 'none\n'
   elif [[ "$value" =~ ^[0-9]+$ ]]; then
-    jq -er --arg n "$value" '($n | tonumber) as $i | if $i > 0 and $i <= (.landings | length) then .landings[$i-1].id else empty end' "$STATE_FILE" ||
+    jq -er --arg n "$value" '($n | tonumber) as $i | if $i > 0 and $i <= ((.landings // []) | length) then .landings[$i-1].id else empty end' "$STATE_FILE" ||
       { err "落地序号无效: $value"; return 1; }
   else
-    printf '%s\n' "$value"
+    jq -er --arg id "$value" '((.landings // []) | map(select(.id == $id)) | .[0].id) // empty' "$STATE_FILE" ||
+      { err "落地不存在: $value"; return 1; }
   fi
 }
 
@@ -1119,12 +1106,21 @@ add_node_wizard() {
   flags=(--type "$kind" --port "$port")
   read_line "是否使用落地中转？[y/N]: " out_choice || return $?
   if [[ "${out_choice,,}" =~ ^(y|yes)$ ]]; then
-    state_cli list-landings
-    read_line "输入主落地序号或 ID（留空或 new 新建，0 取消）: " landing_id || return $?
-    [ "$landing_id" != "0" ] || return "$CANCEL_RC"
-    landing_id="$(resolve_landing_id "${landing_id:-new}")" || return $?
+    if [ "$(landing_count)" -eq 0 ]; then
+      info "当前暂无落地节点，请先创建主落地。"
+      landing_id="$(create_landing_inline)" || return $?
+    else
+      state_cli list-landings
+      read_line "输入主落地序号或 ID（直接粘贴链接 / 留空或 new 新建，0 取消）: " landing_id || return $?
+      [ "$landing_id" != "0" ] || return "$CANCEL_RC"
+      landing_id="$(resolve_landing_id "${landing_id:-new}")" || return $?
+    fi
     flags+=(--landing "$landing_id")
-    read_line "备用落地序号或 ID（new 新建，回车跳过）: " backup_id || return $?
+    if [ "$(landing_count)" -le 1 ]; then
+      read_line "添加备用落地？粘贴分享链接或输入 new 新建（回车跳过）: " backup_id || return $?
+    else
+      read_line "备用落地序号或 ID（直接粘贴链接 / new 新建，回车跳过）: " backup_id || return $?
+    fi
     backup_id="$(resolve_landing_id "$backup_id")" || return $?
     [ -z "$backup_id" ] || flags+=(--backup "$backup_id")
   fi
@@ -1272,20 +1268,30 @@ modify_node_wizard() {
           1) flags+=(--outbound direct) ;;
           2)
             flags+=(--outbound landing)
-            state_cli list-landings
-            read_line "主落地序号或 ID（new 新建，留空不改，0 取消）: " lid || return "$CANCEL_RC"
-            [ "$lid" != "0" ] || continue
-            if [ -n "$lid" ]; then
-              lid="$(resolve_landing_id "$lid")" || continue
+            if [ "$(landing_count)" -eq 0 ]; then
+              info "当前暂无落地节点，请先创建主落地。"
+              lid="$(create_landing_inline)" || continue
               flags+=(--landing "$lid")
-            elif [ "$cur_out" != "landing" ]; then
-              err "切换到中转需要指定主落地。"
-              continue
+            else
+              state_cli list-landings
+              read_line "主落地序号或 ID（直接粘贴链接 / new 新建，留空不改，0 取消）: " lid || return "$CANCEL_RC"
+              [ "$lid" != "0" ] || continue
+              if [ -n "$lid" ]; then
+                lid="$(resolve_landing_id "$lid")" || continue
+                flags+=(--landing "$lid")
+              elif [ "$cur_out" != "landing" ]; then
+                err "切换到中转需要指定主落地。"
+                continue
+              fi
             fi
-            read_line "备落地序号或 ID（new 新建，none 清除，留空不改，0 取消）: " bak || return "$CANCEL_RC"
+            if [ "$(landing_count)" -le 1 ]; then
+              read_line "备落地（直接粘贴链接 / new 新建，none 清除，留空不改，0 取消）: " bak || return "$CANCEL_RC"
+            else
+              read_line "备落地序号或 ID（直接粘贴链接 / new 新建，none 清除，留空不改，0 取消）: " bak || return "$CANCEL_RC"
+            fi
             [ "$bak" != "0" ] || continue
             if [ -n "$bak" ]; then
-              bak="$(resolve_landing_id "$bak")" || continue
+              bak="$(resolve_landing_id "$bak" 1)" || continue
               flags+=(--backup "$bak")
             fi ;;
           0|"") continue ;;
@@ -1693,10 +1699,134 @@ bbr_word_in() {
   return 1
 }
 
+bbr_emit_dropin_files() {
+  local skip_dir="" dir f base idx found sorted_names
+  local -a names=() paths=()
+  if [ "${1:-}" = "--skip-dir" ]; then
+    skip_dir="$2"
+    shift 2
+  fi
+  for dir in "$@"; do
+    [ -d "$dir" ] || continue
+    for f in "$dir"/*.conf; do
+      [ -e "$f" ] || [ -L "$f" ] || continue
+      [ ! -d "$f" ] || continue
+      base="${f##*/}"
+      if [ -n "$skip_dir" ] && { [ -e "${skip_dir}/${base}" ] || [ -L "${skip_dir}/${base}" ]; }; then
+        continue
+      fi
+      found=-1
+      for ((idx = 0; idx < ${#names[@]}; idx++)); do
+        if [ "${names[$idx]}" = "$base" ]; then found="$idx"; break; fi
+      done
+      if [ "$found" -ge 0 ]; then
+        paths[$found]="$f"
+      else
+        names+=("$base")
+        paths+=("$f")
+      fi
+    done
+  done
+  [ "${#names[@]}" -gt 0 ] || return 0
+  sorted_names="$(printf '%s\n' "${names[@]}" | LC_ALL=C sort)"
+  while IFS= read -r base; do
+    [ -n "$base" ] || continue
+    for ((idx = 0; idx < ${#names[@]}; idx++)); do
+      if [ "${names[$idx]}" = "$base" ]; then
+        f="${paths[$idx]}"
+        if [ -f "$f" ] && [ -r "$f" ]; then
+          printf '%s\n' "$f"
+        fi
+        break
+      fi
+    done
+  done <<< "$sorted_names"
+}
+
+bbr_collect_sysctl_files() {
+  local f seen_main=0 dropins=""
+  if [ "${SERVICE_MANAGER:-}" = "openrc" ]; then
+    bbr_emit_dropin_files --skip-dir "$SYSCTL_CONF_DIR" "${TEST_ROOT}/lib/sysctl.d" "${TEST_ROOT}/usr/lib/sysctl.d"
+    bbr_emit_dropin_files "$SYSCTL_CONF_DIR"
+    if [ -f "$SYSCTL_MAIN_FILE" ] && [ -r "$SYSCTL_MAIN_FILE" ]; then
+      printf '%s\n' "$SYSCTL_MAIN_FILE"
+    fi
+    return 0
+  fi
+  dropins="$(bbr_emit_dropin_files \
+    "${TEST_ROOT}/lib/sysctl.d" \
+    "${TEST_ROOT}/usr/lib/sysctl.d" \
+    "${TEST_ROOT}/usr/local/lib/sysctl.d" \
+    "$SYSCTL_CONF_DIR")"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ -f "$SYSCTL_MAIN_FILE" ] && [ "$f" -ef "$SYSCTL_MAIN_FILE" ]; then
+      seen_main=1
+      if [ -r "$SYSCTL_MAIN_FILE" ]; then printf '%s\n' "$SYSCTL_MAIN_FILE"; fi
+    else
+      printf '%s\n' "$f"
+    fi
+  done <<< "$dropins"
+  if [ "$seen_main" = 0 ] && [ -f "$SYSCTL_MAIN_FILE" ] && [ -r "$SYSCTL_MAIN_FILE" ]; then
+    printf '%s\n' "$SYSCTL_MAIN_FILE"
+  fi
+}
+
+bbr_persisted_info() {
+  local files_out f line key val
+  local cc="" cc_file="" qdisc="" qdisc_file=""
+  files_out="$(bbr_collect_sysctl_files)"
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -r "$f" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      line="${line#"${line%%[![:space:]]*}"}"
+      case "$line" in
+        ""|\#*|";"*) continue ;;
+        *=*) ;;
+        *) continue ;;
+      esac
+      key="${line%%=*}"
+      val="${line#*=}"
+      key="${key#-}"
+      key="${key%"${key##*[![:space:]]}"}"
+      key="${key//\//.}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+      case "$key" in
+        net.ipv4.tcp_congestion_control)
+          cc="$val"
+          cc_file="$f"
+          ;;
+        net.core.default_qdisc)
+          qdisc="$val"
+          qdisc_file="$f"
+          ;;
+      esac
+    done < "$f"
+  done <<< "$files_out"
+  printf '%s\n%s\n%s\n%s\n' "$cc" "$cc_file" "$qdisc" "$qdisc_file"
+}
+
+bbr_persisted_sources() {
+  local info cc="" cc_file="" qdisc="" qdisc_file=""
+  info="$(bbr_persisted_info)"
+  {
+    IFS= read -r cc || true
+    IFS= read -r cc_file || true
+    IFS= read -r qdisc || true
+    IFS= read -r qdisc_file || true
+  } <<< "$info"
+  [ "$cc" = "bbr" ] && [ "$qdisc" = "fq" ] || return 1
+  if [ "$cc_file" = "$qdisc_file" ]; then
+    printf '%s\n' "$cc_file"
+  else
+    printf '%s, %s\n' "$qdisc_file" "$cc_file"
+  fi
+}
+
 bbr_is_persisted() {
-  [ -f "$SYSCTL_CONF_FILE" ] || return 1
-  grep -qE '^[[:space:]]*net\.core\.default_qdisc[[:space:]]*=[[:space:]]*fq[[:space:]]*$' "$SYSCTL_CONF_FILE" 2>/dev/null || return 1
-  grep -qE '^[[:space:]]*net\.ipv4\.tcp_congestion_control[[:space:]]*=[[:space:]]*bbr[[:space:]]*$' "$SYSCTL_CONF_FILE" 2>/dev/null || return 1
+  bbr_persisted_sources >/dev/null
 }
 
 bbr_status_code() {
@@ -1742,10 +1872,10 @@ bbr_save_backup() {
 
 bbr_comment_sysctl_main() {
   [ -f "$SYSCTL_MAIN_FILE" ] || return 0
-  grep -qE '^[[:space:]]*net\.(core\.default_qdisc|ipv4\.tcp_congestion_control)[[:space:]]*=' "$SYSCTL_MAIN_FILE" 2>/dev/null || return 0
+  grep -qE '^[[:space:]]*-?net[./](core[./]default_qdisc|ipv4[./]tcp_congestion_control)[[:space:]]*=' "$SYSCTL_MAIN_FILE" 2>/dev/null || return 0
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/singbox-sysctl.XXXXXXXX")" || return 1
-  if awk '/^[[:space:]]*net\.(core\.default_qdisc|ipv4\.tcp_congestion_control)[[:space:]]*=/{print "# (disabled by easysingbox bbr) " $0; next} {print}' "$SYSCTL_MAIN_FILE" > "$tmp"; then
+  if awk '/^[[:space:]]*-?net[.\/](core[.\/]default_qdisc|ipv4[.\/]tcp_congestion_control)[[:space:]]*=/{print "# (disabled by easysingbox bbr) " $0; next} {print}' "$SYSCTL_MAIN_FILE" > "$tmp"; then
     cat "$tmp" > "$SYSCTL_MAIN_FILE" || { rm -f -- "$tmp"; return 1; }
   else
     rm -f -- "$tmp"
@@ -1834,6 +1964,17 @@ EOF
   if [ -z "$TEST_ROOT" ] && command -v sysctl >/dev/null 2>&1; then
     sysctl -p "$SYSCTL_CONF_FILE" >/dev/null 2>&1 || true
   fi
+  if ! bbr_is_persisted; then
+    local eff_info eff_cc="" eff_cc_file="" eff_qdisc="" eff_qdisc_file=""
+    eff_info="$(bbr_persisted_info)"
+    {
+      IFS= read -r eff_cc || true
+      IFS= read -r eff_cc_file || true
+      IFS= read -r eff_qdisc || true
+      IFS= read -r eff_qdisc_file || true
+    } <<< "$eff_info"
+    warn "检测到其他持久化配置可能覆盖 BBR/fq（cc=${eff_cc:-未设置}@${eff_cc_file:-无}, qdisc=${eff_qdisc:-未设置}@${eff_qdisc_file:-无}），请按需检查。"
+  fi
 
   ok "已开启 BBR + fq 并写入持久化配置（${SYSCTL_CONF_FILE}），重启后自动生效。"
 }
@@ -1887,20 +2028,34 @@ bbr_disable() {
   fi
 
   rm -f -- "$BBR_BACKUP_FILE"
-  if [ -f "$SYSCTL_MAIN_FILE" ] && grep -qE '^[[:space:]]*(net\.core\.default_qdisc[[:space:]]*=[[:space:]]*fq|net\.ipv4\.tcp_congestion_control[[:space:]]*=[[:space:]]*bbr)[[:space:]]*$' "$SYSCTL_MAIN_FILE" 2>/dev/null; then
-    warn "${SYSCTL_MAIN_FILE} 中仍存在 BBR/fq 手动配置，重启后可能重新开启，请按需检查。"
+  local rem_info rem_cc="" rem_cc_file="" rem_qdisc="" rem_qdisc_file="" rem_files=""
+  rem_info="$(bbr_persisted_info)"
+  {
+    IFS= read -r rem_cc || true
+    IFS= read -r rem_cc_file || true
+    IFS= read -r rem_qdisc || true
+    IFS= read -r rem_qdisc_file || true
+  } <<< "$rem_info"
+  if [ "$rem_qdisc" = "fq" ] && [ -n "$rem_qdisc_file" ]; then
+    rem_files="$rem_qdisc_file"
+  fi
+  if [ "$rem_cc" = "bbr" ] && [ -n "$rem_cc_file" ] && [ "$rem_cc_file" != "$rem_files" ]; then
+    rem_files="${rem_files:+${rem_files}, }${rem_cc_file}"
+  fi
+  if [ -n "$rem_files" ]; then
+    warn "${rem_files} 中仍存在 BBR/fq 手动配置，重启后可能重新开启，请按需检查。"
   fi
   ok "已关闭 BBR + fq 并移除持久化配置（当前: ${target_cc} / ${target_qdisc}）。"
 }
 
 bbr_wizard() {
-  local choice cc qdisc avail persist_str
+  local choice cc qdisc avail persist_str persist_src=""
   step "BBR + fq 网络加速"
   cc="$(bbr_sysctl_get net.ipv4.tcp_congestion_control)"
   qdisc="$(bbr_sysctl_get net.core.default_qdisc)"
   avail="$(bbr_sysctl_get net.ipv4.tcp_available_congestion_control)"
-  if bbr_is_persisted; then
-    persist_str="${C_GREEN}已配置${C_RESET}（${SYSCTL_CONF_FILE}）"
+  if persist_src="$(bbr_persisted_sources)"; then
+    persist_str="${C_GREEN}已配置${C_RESET}（${persist_src}）"
   else
     persist_str="${C_YELLOW}未配置${C_RESET}"
   fi

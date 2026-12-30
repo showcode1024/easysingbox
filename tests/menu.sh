@@ -133,7 +133,7 @@ trap 'rm -rf -- "$root"' EXIT
   echo '{"users":[],"nodes":[{"outbound_type":"direct","backup_landing_id":"landing_b"}]}' > "$STATE_FILE"
   ! failover_configured
 
-  # Manual SOCKS5 landing entry and landing_pool_menu edit/rename/delete
+  # Share-link landing creation and landing_pool_menu edit/rename/delete
   echo '{"landings":[{"id":"landing_a"},{"id":"landing_b"}]}' > "$STATE_FILE"
   ensure_singbox_plus(){ :; }
   SINGBOX_PLUS_BIN=fake_plus
@@ -145,7 +145,11 @@ trap 'rm -rf -- "$root"' EXIT
       payload="$(cat)"
       printf '%s\n' "$payload" > "$root/parsed-landing"
       if [ "${fail_parse:-0}" = 1 ]; then echo "parse failed" >&2; return 1; fi
-      printf '%s\n' "$payload"
+      if [ -n "${fake_parsed_json:-}" ]; then
+        printf '%s\n' "$fake_parsed_json"
+      else
+        printf '%s\n' "$payload"
+      fi
     else
       echo "$*"
     fi
@@ -163,32 +167,28 @@ trap 'rm -rf -- "$root"' EXIT
     esac
   }
 
-  id="$(create_landing_inline <<< $'SOCKS5\n1.2.3.4\n1080\nalice\np@s:w\nMySocks')"
+  id="$(create_landing_inline <<< $'socks5://alice:pass@1.2.3.4:1080\nMySocks')"
   test "$id" = "landing_socks"
-  jq -e '.type == "socks" and .server == "1.2.3.4" and .port == 1080 and .username == "alice" and .password == "p@s:w"' "$root/parsed-landing" >/dev/null
+  grep -Fxq 'socks5://alice:pass@1.2.3.4:1080' "$root/parsed-landing"
   grep -Fxq 'landing-add --json-stdin --display MySocks' "$root/action"
-
-  id="$(create_landing_inline <<< $'socks5\n2.3.4.5\n2080\n\nNoAuth')"
-  test "$id" = "landing_socks"
-  jq -e '.type == "socks" and .server == "2.3.4.5" and .port == 2080 and (has("username") | not)' "$root/parsed-landing" >/dev/null
 
   # Blank display auto-detects landing IP/domain region (without polluting stdout id).
   detect_location(){ echo "$1" > "$root/land-lookup"; echo 'JP|🇯🇵|日本'; }
-  id="$(create_landing_inline <<< $'socks5\n1.2.3.4\n1080\n\n' 2>"$root/land-err")"
+  id="$(fake_parsed_json='{"type":"socks","server":"1.2.3.4","port":1080}' create_landing_inline <<< $'socks5://1.2.3.4:1080\n' 2>"$root/land-err")"
   test "$id" = "landing_socks"
   grep -Fxq '1.2.3.4' "$root/land-lookup"
   grep -Fxq 'landing-add --json-stdin --display 🇯🇵日本：1.2.3.4' "$root/action"
-  out="$(landing_pool_menu <<< $'1\nsocks5\n1.2.3.4\n1080\n\n\n0' 2>&1)"
+  out="$(fake_parsed_json='{"type":"socks","server":"1.2.3.4","port":1080}' landing_pool_menu <<< $'1\nsocks5://1.2.3.4:1080\n\n\n0' 2>&1)"
   [[ "$out" != *$'\nlanding_socks\n'* ]]
 
   resolve_host_ip(){ echo 8.8.8.8; }
-  id="$(create_landing_inline <<< $'socks5\njp.example.com\n1080\n\n')"
+  id="$(fake_parsed_json='{"type":"vless","server":"jp.example.com","port":443}' create_landing_inline <<< $'vless://uuid@jp.example.com:443\n')"
   test "$id" = "landing_socks"
   grep -Fxq '8.8.8.8' "$root/land-lookup"
   grep -Fxq 'landing-add --json-stdin --display 🇯🇵日本：jp.example.com' "$root/action"
 
   detect_location(){ echo 'XX|🌐|XX'; }
-  id="$(create_landing_inline <<< $'socks5\n9.9.9.9\n1080\n\n')"
+  id="$(fake_parsed_json='{"type":"socks","server":"9.9.9.9","port":1080}' create_landing_inline <<< $'socks5://9.9.9.9:1080\n')"
   test "$id" = "landing_socks"
   grep -Fxq 'landing-add --json-stdin --display ' "$root/action"
 
@@ -286,4 +286,147 @@ trap 'rm -rf -- "$root"' EXIT
   grep -q '不支持 BBR' "$root/bbr-err"
   test ! -e "$SYSCTL_CONF_FILE"
   test "$(cat "$SYSCTL_PROC_ROOT/net/ipv4/tcp_congestion_control")" = "cubic"
+
+  # External persistence recognition (sysctl.d drop-ins, /etc/sysctl.conf, load order, masking).
+  printf 'reno cubic bbr\n' > "$SYSCTL_PROC_ROOT/net/ipv4/tcp_available_congestion_control"
+  printf 'bbr\n' > "$SYSCTL_PROC_ROOT/net/ipv4/tcp_congestion_control"
+  printf 'fq\n' > "$SYSCTL_PROC_ROOT/net/core/default_qdisc"
+  : > "$SYSCTL_MAIN_FILE"
+
+  # External /etc/sysctl.d/99-z-bbr.conf (e.g. Alpine/manual setup) is recognized and shown as source.
+  printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' > "$SYSCTL_CONF_DIR/99-z-bbr.conf"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"持久化配置: 已配置（${SYSCTL_CONF_DIR}/99-z-bbr.conf）"* ]]
+  [[ "$out" == *"当前状态: ● 已开启"* && "$out" != *"未持久化"* ]]
+
+  # Disabling warns when external sysctl.d still persists BBR/fq.
+  out="$(bbr_wizard <<< 2 2>&1)"
+  [[ "$out" == *"${SYSCTL_CONF_DIR}/99-z-bbr.conf 中仍存在 BBR/fq 手动配置"* ]]
+  printf 'bbr\n' > "$SYSCTL_PROC_ROOT/net/ipv4/tcp_congestion_control"
+  printf 'fq\n' > "$SYSCTL_PROC_ROOT/net/core/default_qdisc"
+
+  # Later file overriding to cubic makes effective persistence false.
+  printf 'net.ipv4.tcp_congestion_control = cubic\n' > "$SYSCTL_CONF_DIR/99-zzz-override.conf"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"持久化配置: 未配置"* ]]
+  [[ "$out" == *"当前状态: ● 已开启（未持久化）"* ]]
+  rm -f "$SYSCTL_CONF_DIR/99-zzz-override.conf" "$SYSCTL_CONF_DIR/99-z-bbr.conf"
+
+  # /etc/sysctl.conf with slash/dash syntax is recognized, and overridden by 99-z-bbr.conf under systemd 99-sysctl.conf symlink.
+  printf -- '-net/core/default_qdisc=fq\nnet/ipv4/tcp_congestion_control = bbr\n' > "$SYSCTL_MAIN_FILE"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"持久化配置: 已配置（${SYSCTL_MAIN_FILE}）"* ]]
+  [[ "$out" == *"当前状态: ● 已开启"* && "$out" != *"未持久化"* ]]
+
+  # Split persistence across /usr/lib/sysctl.d and /etc/sysctl.d, plus /etc masking /usr/lib.
+  : > "$SYSCTL_MAIN_FILE"
+  mkdir -p "${TEST_ROOT}/usr/lib/sysctl.d"
+  printf 'net.core.default_qdisc = fq\n' > "${TEST_ROOT}/usr/lib/sysctl.d/50-default.conf"
+  printf 'net.ipv4.tcp_congestion_control = bbr\n' > "$SYSCTL_CONF_DIR/90-bbr.conf"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"持久化配置: 已配置（${TEST_ROOT}/usr/lib/sysctl.d/50-default.conf, ${SYSCTL_CONF_DIR}/90-bbr.conf）"* ]]
+  [[ "$out" == *"当前状态: ● 已开启"* && "$out" != *"未持久化"* ]]
+  printf 'net.core.default_qdisc = fq_codel\n' > "$SYSCTL_CONF_DIR/50-default.conf"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"当前状态: ● 已开启（未持久化）"* ]]
+
+  # OpenRC loads /etc/sysctl.conf after /etc/sysctl.d/*.conf.
+  rm -f "$SYSCTL_CONF_DIR/50-default.conf" "$SYSCTL_CONF_DIR/90-bbr.conf" "${TEST_ROOT}/usr/lib/sysctl.d/50-default.conf"
+  SERVICE_MANAGER=openrc
+  printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' > "$SYSCTL_CONF_DIR/99-z-bbr.conf"
+  printf 'net.ipv4.tcp_congestion_control = cubic\n' > "$SYSCTL_MAIN_FILE"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"当前状态: ● 已开启（未持久化）"* ]]
+  : > "$SYSCTL_MAIN_FILE"
+  out="$(bbr_wizard <<< 0 || true)"
+  [[ "$out" == *"持久化配置: 已配置（${SYSCTL_CONF_DIR}/99-z-bbr.conf）"* ]]
+  [[ "$out" == *"当前状态: ● 已开启"* && "$out" != *"未持久化"* ]]
+
+  # Systemd with 99-sysctl.conf -> ../sysctl.conf applies sysctl.conf before 99-z-bbr.conf.
+  SERVICE_MANAGER=systemd
+  printf 'net.ipv4.tcp_congestion_control = cubic\n' > "$SYSCTL_MAIN_FILE"
+  if ln -s ../sysctl.conf "$SYSCTL_CONF_DIR/99-sysctl.conf" 2>/dev/null && [ "$SYSCTL_CONF_DIR/99-sysctl.conf" -ef "$SYSCTL_MAIN_FILE" ]; then
+    out="$(bbr_wizard <<< 0 || true)"
+    [[ "$out" == *"持久化配置: 已配置（${SYSCTL_CONF_DIR}/99-z-bbr.conf）"* ]]
+    [[ "$out" == *"当前状态: ● 已开启"* && "$out" != *"未持久化"* ]]
+  fi
+
+  # Enabling warns if a higher-sorting sysctl.d file overrides 99-z-singbox-bbr.conf.
+  rm -f "$SYSCTL_CONF_DIR/99-sysctl.conf" "$SYSCTL_CONF_DIR/99-z-bbr.conf"
+  : > "$SYSCTL_MAIN_FILE"
+  printf 'net.ipv4.tcp_congestion_control = cubic\n' > "$SYSCTL_CONF_DIR/99-zzz-override.conf"
+  out="$(bbr_wizard <<< 1 2>&1)"
+  [[ "$out" == *"检测到其他持久化配置可能覆盖 BBR/fq"* ]]
+  rm -f "$SYSCTL_CONF_DIR/99-zzz-override.conf"
+)
+
+(
+  TEST_ROOT="$root/relay_landing" SOURCE_ONLY=1
+  source ./install-singbox.sh
+  mkdir -p "$CONFIG_DIR"
+  ensure_singbox_plus(){ :; }
+  sync_failover_service(){ :; }
+  SINGBOX_PLUS_BIN=fake_plus
+  fake_plus(){
+    if [ "$1" = parse-landing ]; then
+      local payload
+      payload="$(cat)"
+      printf '%s\n' "$payload" > "$root/relay-parsed"
+      printf '%s\n' "$payload"
+    fi
+  }
+  state_cli(){
+    case "$1" in
+      list-*) return 0 ;;
+      next-port) echo 10000 ;;
+      check-port) return 0 ;;
+      landing-add)
+        local seq=0
+        cat > "$root/relay-stdin"
+        echo "$*" > "$root/relay-landing-action"
+        [ -f "$root/relay-seq" ] && seq="$(cat "$root/relay-seq")"
+        seq=$((seq + 1))
+        printf '%d\n' "$seq" > "$root/relay-seq"
+        printf '{"id":"landing_new_%d","display":"Node%d"}\n' "$seq" "$seq" ;;
+      *) echo "$*" > "$root/relay-action" ;;
+    esac
+  }
+
+  # Adding a relay node with zero landings jumps directly into inline landing creation.
+  echo '{"nodes":[{"type":"vless-direct","outbound_type":"direct"}],"landings":[]}' > "$STATE_FILE"
+  rm -f "$root/relay-action" "$root/relay-landing-action" "$root/relay-parsed"
+  out="$(add_node_wizard <<< $'1\n\ny\nvless://uuid@1.2.3.4:443?security=reality#jp\nMyJP\n' 2>&1)"
+  [[ "$out" == *"当前暂无落地节点，请先创建主落地"* ]]
+  grep -Fxq 'vless://uuid@1.2.3.4:443?security=reality#jp' "$root/relay-parsed"
+  grep -Fxq 'landing-add --json-stdin --display MyJP' "$root/relay-landing-action"
+  grep -Fxq 'node-add --type vless --port 10000 --landing landing_new_1' "$root/relay-action"
+
+  # Cancelling inline landing creation when no landings exist cancels add_node_wizard cleanly.
+  rm -f "$root/relay-action"
+  rc=0
+  add_node_wizard <<< $'1\n\ny\n0\n' >/dev/null 2>&1 || rc=$?
+  test "$rc" = "$CANCEL_RC"
+  test ! -f "$root/relay-action"
+
+  # Modifying a direct node to relay when no landings exist also jumps directly into inline creation.
+  rm -f "$root/relay-action" "$root/relay-landing-action"
+  out="$(modify_node_wizard <<< $'1\n3\n2\nvless://uuid@1.2.3.4:443#jp\nEditJP\n\n0' 2>&1)" || test $? -eq "$CANCEL_RC"
+  [[ "$out" == *"当前暂无落地节点，请先创建主落地"* ]]
+  grep -Fxq 'node-edit --index 1 --outbound landing --landing landing_new_2' "$root/relay-action"
+
+  # Even when landings already exist, pasting share links creates landings directly.
+  echo '{"nodes":[{"type":"vless-direct","outbound_type":"direct"}],"landings":[{"id":"landing_a"}]}' > "$STATE_FILE"
+  rm -f "$root/relay-action" "$root/relay-landing-action" "$root/relay-parsed"
+  add_node_wizard <<< $'1\n\ny\nvless://uuid@5.6.7.8:443#us\nMyUS\nsocks5://9.9.9.9:1080\nMyBak\n' >/dev/null 2>&1
+  grep -Fxq 'node-add --type vless --port 10000 --landing landing_new_3 --backup landing_new_4' "$root/relay-action"
+  grep -Fxq 'socks5://9.9.9.9:1080' "$root/relay-parsed"
+  grep -Fxq 'landing-add --json-stdin --display MyBak' "$root/relay-landing-action"
+
+  # Unknown non-link ID fails fast before node-add, while none is still allowed to clear backup on edit.
+  rm -f "$root/relay-action"
+  if add_node_wizard <<< $'1\n\ny\nno_such_landing\n' >"$root/relay-err" 2>&1; then exit 1; fi
+  grep -q '落地不存在: no_such_landing' "$root/relay-err"
+  test ! -f "$root/relay-action"
+  modify_node_wizard <<< $'1\n3\n2\nlanding_a\nnone\n0' >/dev/null 2>&1 || test $? -eq "$CANCEL_RC"
+  grep -Fxq 'node-edit --index 1 --outbound landing --landing landing_a --backup none' "$root/relay-action"
 )
