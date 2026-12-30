@@ -172,6 +172,24 @@ trap 'rm -rf -- "$root"' EXIT
   test "$id" = "landing_socks"
   jq -e '.type == "socks" and .server == "2.3.4.5" and .port == 2080 and (has("username") | not)' "$root/parsed-landing" >/dev/null
 
+  # Blank display auto-detects landing IP/domain region (without polluting stdout id).
+  detect_location(){ echo "$1" > "$root/land-lookup"; echo 'JP|🇯🇵|日本'; }
+  id="$(create_landing_inline <<< $'socks5\n1.2.3.4\n1080\n\n')"
+  test "$id" = "landing_socks"
+  grep -Fxq '1.2.3.4' "$root/land-lookup"
+  grep -Fxq 'landing-add --json-stdin --display 🇯🇵日本：1.2.3.4' "$root/action"
+
+  resolve_host_ip(){ echo 8.8.8.8; }
+  id="$(create_landing_inline <<< $'socks5\njp.example.com\n1080\n\n')"
+  test "$id" = "landing_socks"
+  grep -Fxq '8.8.8.8' "$root/land-lookup"
+  grep -Fxq 'landing-add --json-stdin --display 🇯🇵日本：jp.example.com' "$root/action"
+
+  detect_location(){ echo 'XX|🌐|XX'; }
+  id="$(create_landing_inline <<< $'socks5\n9.9.9.9\n1080\n\n')"
+  test "$id" = "landing_socks"
+  grep -Fxq 'landing-add --json-stdin --display ' "$root/action"
+
   rm -f "$root/action" "$root/parsed-landing" "$root/stdin-payload"
   out="$(landing_pool_menu <<< $'2\n9\n\n0' 2>&1)"
   [[ "$out" == *"落地序号无效: 9"* ]]

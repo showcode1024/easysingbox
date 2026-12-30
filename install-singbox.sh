@@ -5,13 +5,13 @@ set -euo pipefail
 # sing-box 一键安装 / 管理脚本（轻量壳，状态与校验统一委托 singbox-plus）
 # ============================================================
 
-VERSION="2026.12.31.3"
+VERSION="2026.12.31.4"
 INSTALLER_NAME="install-singbox.sh"
 
 SINGBOX_REPO="${SINGBOX_REPO:-showcode1024/easysingbox}"
 SINGBOX_FALLBACK_VERSION="${SINGBOX_FALLBACK_VERSION:-1.14.3}"
 SINGBOX_PLUS_REPO="${SINGBOX_PLUS_REPO:-$SINGBOX_REPO}"
-SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.3}"
+SINGBOX_PLUS_FALLBACK_VERSION="${SINGBOX_PLUS_FALLBACK_VERSION:-2026.12.31.4}"
 
 MIN_NODE_PORT=10000
 DEFAULT_NODE_PORT=41454
@@ -864,6 +864,41 @@ detect_location() {
   printf '%s|%s\n' "${cc^^}" "$(country_to_name "$cc")"
 }
 
+resolve_host_ip() {
+  local host="$1" ip=""
+  [ -n "$host" ] || return 1
+  if [[ "$host" == *:* || "$host" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+    printf '%s\n' "$host"
+    return 0
+  fi
+  if command -v getent >/dev/null 2>&1; then
+    ip="$(getent ahosts "$host" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+    [ -n "$ip" ] || ip="$(getent hosts "$host" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+  fi
+  if [ -z "$ip" ] && command -v dig >/dev/null 2>&1; then
+    ip="$(dig +short "$host" A "$host" AAAA 2>/dev/null | grep -E '^[0-9a-fA-F:.]+$' | head -n 1 || true)"
+  fi
+  if [ -z "$ip" ] && command -v host >/dev/null 2>&1; then
+    ip="$(host "$host" 2>/dev/null | awk '/has (IPv6 )?address/{print $NF; exit}' || true)"
+  fi
+  if [ -z "$ip" ] && command -v nslookup >/dev/null 2>&1; then
+    ip="$(nslookup "$host" 2>/dev/null | awk '/^Address( [0-9]+)?: /{addr=$NF} END{print addr}' || true)"
+  fi
+  [ -n "$ip" ] || return 1
+  printf '%s\n' "$ip"
+}
+
+detect_landing_display() {
+  local server="${1:-}" target cc flag loc
+  [ -n "$server" ] || return 0
+  target="$(resolve_host_ip "$server" || true)"
+  [ -n "$target" ] || return 0
+  IFS='|' read -r cc flag loc <<<"$(detect_location "$target")"
+  if [ -n "$cc" ] && [ "$cc" != "XX" ]; then
+    printf '%s%s：%s\n' "$flag" "$loc" "$server"
+  fi
+}
+
 # 按两位国家码选择默认 SNI（Reality 与 TUIC 共用）
 default_sni_for_country() {
   local code
@@ -981,7 +1016,7 @@ ask_free_port() {
 }
 
 create_landing_inline() {
-  local raw disp normalized created id
+  local raw disp normalized created id server
   local s_host s_port s_user s_pass manual_json
   read_line "粘贴落地分享链接 (vless:// tuic:// socks5:// ss://，输入 socks5 手动填写，0 取消): " raw || return $?
   [ -n "$raw" ] && [ "$raw" != "0" ] || return "$CANCEL_RC"
@@ -1009,7 +1044,14 @@ create_landing_inline() {
   else
     normalized="$(printf '%s\n' "$raw" | "$SINGBOX_PLUS_BIN" parse-landing)" || return 1
   fi
-  read_line "落地显示名称（留空默认服务器地址）: " disp || return $?
+  read_line "落地显示名称（留空自动识别 IP 地区）: " disp || return $?
+  if [ -z "$disp" ]; then
+    server="$(jq -r '.server // empty' <<<"$normalized" 2>/dev/null || true)"
+    if [ -n "$server" ]; then
+      info "正在检测落地节点地区..." >&2
+      disp="$(detect_landing_display "$server")"
+    fi
+  fi
   created="$(printf '%s\n' "$normalized" | state_cli landing-add --json-stdin --display "$disp")" || return 1
   id="$(jq -r '.id' <<<"$created")"
   ok "已添加落地: ${id}" >&2
@@ -1306,7 +1348,7 @@ landing_delete_action() {
 
 landing_pool_menu() {
   need_state
-  local choice count idx raw disp normalized
+  local choice count idx raw disp normalized old_server new_server
   while true; do
     step "落地管理"
     state_cli list-landings
@@ -1335,7 +1377,15 @@ landing_pool_menu() {
             pause
             continue
           fi
-          read_line "显示名称（留空保持）: " disp || continue
+          read_line "显示名称（留空自动识别新地址地区，未变化则保持）: " disp || continue
+          if [ -z "$disp" ]; then
+            old_server="$(jq -r --argjson i "$idx" '(.landings // [])[$i-1].server // ""' "$STATE_FILE" 2>/dev/null || true)"
+            new_server="$(jq -r '.server // empty' <<<"$normalized" 2>/dev/null || true)"
+            if [ -n "$new_server" ] && [ "$new_server" != "$old_server" ]; then
+              info "正在检测落地节点地区..."
+              disp="$(detect_landing_display "$new_server")"
+            fi
+          fi
           act landing_edit_action "$idx" "$disp" "$normalized"
         else
           read_line "新显示名称（0 或留空取消）: " disp || continue
